@@ -1,0 +1,21 @@
+{
+  "name": "innovation-hub",
+  "version": "1.0.0",
+  "description": "创新规划建议库",
+  "scripts": {
+    "install:all": "cd server && npm install && cd ../client && npm install",
+    "dev:server": "cd server && npm run dev",
+    "dev:client": "cd client && npm run dev",
+    "build:client": "cd client && npm run build",
+    "build:server": "cd server && npm run build",
+    "build": "npm run build:client && npm run build:server",
+    "start:prod": "cd server && NODE_ENV=production node dist/index.js",
+    "seed": "cd server && npm run seed",
+    "seed:demo": "cd server && npm run seed:demo",
+    "deploy": "bash scripts/deploy.sh",
+    "setup": "bash scripts/setup.sh",
+    "backup:db": "bash scripts/backup-db.sh",
+    "restore:db": "bash scripts/restore-db.sh"
+  },
+  "private": true
+}

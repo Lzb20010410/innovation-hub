@@ -1,0 +1,46 @@
+# ============================================================================
+# 创新规划建议库 - Docker Compose 部署
+# 用法：
+#   1. cp server/.env.example server/.env 并填写生产值（HOST 默认 0.0.0.0 已适合容器）
+#   2. docker compose up -d --build
+#   3. docker compose run --rm app node dist/seed.js   # 首次创建管理员
+#   4. 访问 http://<服务器IP>:3001，用 admin 登录并立即改密
+# ============================================================================
+
+services:
+  app:
+    build: .
+    image: innovation-hub:latest
+    container_name: innovation-hub
+    restart: unless-stopped
+
+    # 端口映射：
+    #   内网部署：直接 "3001:3001" 对外
+    #   云服务器：改为 "127.0.0.1:3001:3001" 仅本机，前端经宿主机 Nginx + HTTPS 反代
+    ports:
+      - "3001:3001"
+
+    # 从 server/.env 注入环境变量（与裸机部署同一份配置）
+    env_file:
+      - server/.env
+
+    volumes:
+      # 数据库持久化：宿主机 ./server/data 与容器内 /app/server/data 一致
+      # 这样宿主机上的 scripts/backup-db.sh 与 scripts/restore-db.sh 可直接生效，无需改动
+      - ./server/data:/app/server/data
+      - ./logs:/app/server/logs
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    # 容器内进程崩溃由 restart 策略接管；如需查看日志：
+    #   docker compose logs -f app
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

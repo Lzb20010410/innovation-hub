@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Build
+client/dist/
+server/dist/
+client/tsconfig.tsbuildinfo
+
+# Environment & secrets（任何层级）
+.env
+.env.local
+.env.*.local
+**/.env
+**/.env.local
+**/.env.*.local
+server/.env
+server/.env.smoke
+
+# Database & runtime data
+server/data/*.db
+server/data/*.db-*
+server/data/*.sqlite
+server/data/*.sqlite-*
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Backups
+backups/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Vite
+client/node_modules/.vite/

@@ -1,0 +1,95 @@
+# ============================================================================
+# Nginx 反向代理配置示例 - 创新规划建议库
+# 用法：
+#   cp deploy/nginx.conf.example /etc/nginx/sites-available/innovation-hub
+#   按实际域名/端口编辑后：
+#   sudo ln -s /etc/nginx/sites-available/innovation-hub /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+# ============================================================================
+
+# ---------- 内网部署（HTTP only，无 SSL）----------
+# 适用：公司内网，对传输安全无强要求；或前端经公司堡垒机/已加密链路访问
+# server {
+#     listen 80;
+#     server_name innovation.company.local;   # 改为内网域名或服务器 IP
+#
+#     client_max_body_size 15m;               # ≥ server BODY_LIMIT，导 Excel/封面上传
+#
+#     # 直接反代到后端（server 同时托管前端静态资源）
+#     location / {
+#         proxy_pass http://127.0.0.1:3001;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_read_timeout 60s;
+#     }
+# }
+
+# ---------- 云服务器部署（HTTPS + 自动 80 跳转）----------
+# 适用：公网访问；务必配合 certbot 自动签发证书
+server {
+    listen 80;
+    server_name innovation.company.com;       # 改为你的域名
+    # 80 全部跳转到 443
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name innovation.company.com;       # 改为你的域名
+
+    # 证书路径（certbot --nginx 会自动填充，下方为占位示例）
+    ssl_certificate     /etc/letsencrypt/live/innovation.company.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/innovation.company.com/privkey.pem;
+
+    # 现代加密套件
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    # 安全响应头（后端 helmet 已加 CSP，此处补 HSTS 等）
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    client_max_body_size 15m;                 # ≥ server BODY_LIMIT
+
+    # 静态资源缓存（前端 hash 文件名，可长期缓存）
+    location /assets/ {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_cache_valid 200 30d;
+        expires 30d;
+        add_header Cache-Control "public, max-age=2592000, immutable";
+    }
+
+    # API 反代
+    location /api/ {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    # 其余（前端 SPA）由后端托管，命中 server 的 catch-all
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# ============================================================================
+# HTTPS 证书签发（云服务器，域名已解析后执行一次性）：
+#   sudo apt-get install -y certbot python3-certbot-nginx
+#   sudo certbot --nginx -d innovation.company.com
+#   certbot 会自动改写本配置并续期（systemd timer 维护）
+# ============================================================================
