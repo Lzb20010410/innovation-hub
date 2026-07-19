@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { queryAll, queryOne, run } from '../models/database';
 import { AuthRequest, authenticateToken, requireAdmin } from '../middleware/auth';
 import { validatePassword } from '../utils/password';
+import { getAIConfig, saveAIConfig, maskedKeyPreview } from '../utils/aiSettings';
 import * as XLSX from 'xlsx';
 
 const router = Router();
@@ -121,6 +122,86 @@ router.get('/categories', (_req: AuthRequest, res: Response) => {
   try {
     res.json(queryAll('SELECT * FROM categories ORDER BY sort_order'));
   } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+/* ========== AI 配置（仅管理员） ========== */
+
+// 读取当前 AI 配置（密钥脱敏返回，完整密钥永不回传浏览器）
+router.get('/ai-config', authenticateToken, requireAdmin, (_req: AuthRequest, res: Response) => {
+  try {
+    const cfg = getAIConfig();
+    res.json({
+      enabled: cfg.enabled,
+      baseUrl: cfg.baseUrl,
+      model: cfg.model,
+      hasValidKey: cfg.hasValidKey,
+      isRealAI: cfg.isRealAI,
+      keyPreview: maskedKeyPreview(cfg.apiKey),
+      mode: !cfg.enabled ? 'disabled' : cfg.isRealAI ? 'real' : 'local',
+    });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// 保存 AI 配置；apiKey 留空=保持不变，clearKey=true=清除密钥回退本地模式
+router.put('/ai-config', authenticateToken, requireAdmin, (req: AuthRequest, res: Response) => {
+  try {
+    const { enabled, apiKey, baseUrl, model, clearKey } = req.body;
+    if (baseUrl !== undefined && baseUrl !== '' && !/^https?:\/\//.test(baseUrl)) {
+      res.status(400).json({ error: '接口地址必须以 http:// 或 https:// 开头' });
+      return;
+    }
+    if (model !== undefined && model !== '' && typeof model !== 'string') {
+      res.status(400).json({ error: '模型名无效' });
+      return;
+    }
+    const input: Parameters<typeof saveAIConfig>[0] = {};
+    if (enabled !== undefined) input.enabled = !!enabled;
+    if (baseUrl) input.baseUrl = baseUrl;
+    if (model) input.model = model;
+    if (clearKey === true) input.apiKey = '';
+    else if (typeof apiKey === 'string' && apiKey.trim()) input.apiKey = apiKey;
+
+    saveAIConfig(input);
+    const cfg = getAIConfig();
+    res.json({
+      message: 'AI 配置已保存',
+      enabled: cfg.enabled,
+      baseUrl: cfg.baseUrl,
+      model: cfg.model,
+      hasValidKey: cfg.hasValidKey,
+      isRealAI: cfg.isRealAI,
+      keyPreview: maskedKeyPreview(cfg.apiKey),
+      mode: !cfg.enabled ? 'disabled' : cfg.isRealAI ? 'real' : 'local',
+    });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
+// 用当前配置测试连通性
+router.post('/ai-config/test', authenticateToken, requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const cfg = getAIConfig();
+    if (!cfg.enabled) { res.json({ ok: false, mode: 'disabled', message: 'AI 功能未启用' }); return; }
+    if (!cfg.hasValidKey) { res.json({ ok: false, mode: 'local', message: '未配置有效 API Key，当前为本地兜底模式' }); return; }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(`${cfg.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` },
+        body: JSON.stringify({ model: cfg.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 5 }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        res.json({ ok: false, mode: 'real', message: `连接失败：HTTP ${response.status}，请检查密钥与接口地址` });
+        return;
+      }
+      res.json({ ok: true, mode: 'real', message: `连接成功，模型 ${cfg.model} 可用` });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err: any) {
+    res.json({ ok: false, message: `连接异常：${err.message}` });
+  }
 });
 
 export default router;

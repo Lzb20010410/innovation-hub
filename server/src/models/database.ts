@@ -92,6 +92,11 @@ const initSQL = `
     icon TEXT,
     sort_order INTEGER DEFAULT 0
   );
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+  );
 `;
 
 const defaultCategories = `

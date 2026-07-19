@@ -1,4 +1,4 @@
-import { Row, Col, Card, Spin, Button, Input } from 'antd';
+import { Row, Col, Card, Spin, Button, Input, message } from 'antd';
 import {
   FireOutlined,
   EyeOutlined,
@@ -8,6 +8,7 @@ import {
   ArrowRightOutlined,
   RobotOutlined,
   SendOutlined,
+  LoadingOutlined,
   BulbOutlined,
   RiseOutlined,
   AppstoreOutlined,
@@ -15,7 +16,8 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
-import { innovationAPI } from '../services/api';
+import ReactMarkdown from 'react-markdown';
+import { innovationAPI, aiAPI } from '../services/api';
 import type { User } from '../App';
 
 interface Props {
@@ -49,6 +51,27 @@ export default function HomePage({ user }: Props) {
   const [hotList, setHotList] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [askQuestion, setAskQuestion] = useState('');
+  const [askedQ, setAskedQ] = useState('');
+  const [askAnswer, setAskAnswer] = useState('');
+  const [askLoading, setAskLoading] = useState(false);
+
+  const handleAsk = async () => {
+    const q = askQuestion.trim();
+    if (!q) return;
+    if (!user) { message.warning('请先登录后再向 AI 提问'); return; }
+    setAskLoading(true);
+    try {
+      const res = await aiAPI.ask(q);
+      setAskedQ(q);
+      setAskAnswer(res.data.answer);
+      setAskQuestion('');
+    } catch (err: any) {
+      message.error(err.response?.data?.error || '提问失败，请稍后再试');
+    } finally {
+      setAskLoading(false);
+    }
+  };
 
   useEffect(() => {
     Promise.all([
@@ -162,15 +185,36 @@ export default function HomePage({ user }: Props) {
                 <RobotOutlined /> AI 智能建议
               </div>
               <div className="ai-card-content">
-                <p style={{ marginBottom: 10 }}>
-                  根据当前热门趋势，建议重点关注「数字化转型」和「降本增效」两大方向，这两类方案近期获批率较高。
-                </p>
-                <p>可参考类似建议「基于 AI 的审批流程优化」的结构。</p>
+                {askAnswer ? (
+                  <div>
+                    <div style={{ fontSize: 12, color: '#7c3aed', fontWeight: 600, marginBottom: 8 }}>
+                      你问：{askedQ}
+                    </div>
+                    <div className="ai-answer" style={{ maxHeight: 280, overflow: 'auto' }}>
+                      <ReactMarkdown>{askAnswer}</ReactMarkdown>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <p style={{ marginBottom: 10 }}>
+                      根据当前热门趋势，建议重点关注「数字化转型」和「降本增效」两大方向，这两类方案近期获批率较高。
+                    </p>
+                    <p>也可以在下方直接问我，比如"车间质检效率低，有什么创新思路？"</p>
+                  </>
+                )}
               </div>
               <Input
                 className="ai-card-input"
                 placeholder="问问 AI，有什么创新思路..."
-                suffix={<SendOutlined style={{ color: '#7c3aed' }} />}
+                value={askQuestion}
+                onChange={e => setAskQuestion(e.target.value)}
+                onPressEnter={handleAsk}
+                disabled={askLoading}
+                suffix={
+                  askLoading
+                    ? <LoadingOutlined style={{ color: '#7c3aed' }} />
+                    : <SendOutlined style={{ color: '#7c3aed', cursor: 'pointer' }} onClick={handleAsk} />
+                }
                 style={{ marginTop: 14 }}
               />
             </div>

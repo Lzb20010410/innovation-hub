@@ -68,12 +68,16 @@ export const adminAPI = {
   getNotifications: () => api.get('/admin/notifications'),
   markAllRead: () => api.put('/admin/notifications/read'),
   getCategories: () => api.get('/admin/categories'),
+  getAIConfig: () => api.get('/admin/ai-config'),
+  updateAIConfig: (data: any) => api.put('/admin/ai-config', data),
+  testAIConfig: () => api.post('/admin/ai-config/test'),
 };
 
 export const aiAPI = {
   suggest: (data: any) => api.post('/ai/suggest', data),
   improve: (data: any) => api.post('/ai/improve', data),
   analyze: (id: number) => api.post(`/ai/analyze/${id}`),
+  ask: (question: string) => api.post('/ai/ask', { question }),
 };
 
 export default api;

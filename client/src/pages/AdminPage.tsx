@@ -1,8 +1,9 @@
-import { Tabs, Table, Tag, Button, Space, Card, Select, message, Modal, Input, Row, Col, Upload, List, Badge, Form } from 'antd';
+import { Tabs, Table, Tag, Button, Space, Card, Select, message, Modal, Input, Row, Col, Upload, List, Badge, Form, Switch, Alert, Popconfirm } from 'antd';
 import {
   CheckOutlined, CloseOutlined, DownloadOutlined, UploadOutlined,
   UserOutlined, FileTextOutlined, BellOutlined, TeamOutlined,
   BarChartOutlined, UserAddOutlined, LikeOutlined, MessageOutlined,
+  RobotOutlined, ApiOutlined, ClearOutlined,
 } from '@ant-design/icons';
 import { useState, useEffect } from 'react';
 import { adminAPI, innovationAPI } from '../services/api';
@@ -34,10 +35,58 @@ export default function AdminPage({ user }: Props) {
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [createUserLoading, setCreateUserLoading] = useState(false);
   const [createUserForm] = Form.useForm();
+  const [aiConfig, setAiConfig] = useState<any>(null);
+  const [aiForm, setAiForm] = useState({ enabled: true, baseUrl: '', model: '', apiKey: '' });
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiTesting, setAiTesting] = useState(false);
 
   useEffect(() => {
     loadData();
+    if (user.role === 'admin') loadAIConfig();
   }, []);
+
+  const loadAIConfig = () => {
+    adminAPI.getAIConfig().then(res => {
+      setAiConfig(res.data);
+      setAiForm({ enabled: res.data.enabled, baseUrl: res.data.baseUrl, model: res.data.model, apiKey: '' });
+    }).catch(() => {});
+  };
+
+  const handleSaveAI = async () => {
+    setAiSaving(true);
+    try {
+      const payload: any = { enabled: aiForm.enabled };
+      if (aiForm.baseUrl.trim()) payload.baseUrl = aiForm.baseUrl.trim();
+      if (aiForm.model.trim()) payload.model = aiForm.model.trim();
+      if (aiForm.apiKey.trim()) payload.apiKey = aiForm.apiKey.trim();
+      const res = await adminAPI.updateAIConfig(payload);
+      setAiConfig(res.data);
+      setAiForm(f => ({ ...f, apiKey: '' }));
+      message.success('AI 配置已保存');
+    } catch (err: any) {
+      message.error(err.response?.data?.error || '保存失败');
+    } finally { setAiSaving(false); }
+  };
+
+  const handleClearKey = async () => {
+    try {
+      const res = await adminAPI.updateAIConfig({ clearKey: true });
+      setAiConfig(res.data);
+      setAiForm(f => ({ ...f, apiKey: '' }));
+      message.success('已清除密钥，回退到本地兜底模式');
+    } catch (err: any) { message.error(err.response?.data?.error || '操作失败'); }
+  };
+
+  const handleTestAI = async () => {
+    setAiTesting(true);
+    try {
+      const res = await adminAPI.testAIConfig();
+      if (res.data.ok) message.success(res.data.message);
+      else message.warning(res.data.message);
+    } catch (err: any) {
+      message.error(err.response?.data?.error || '测试失败');
+    } finally { setAiTesting(false); }
+  };
 
   const loadData = () => {
     setLoading(true);
@@ -273,6 +322,91 @@ export default function AdminPage({ user }: Props) {
           </Button>
           <Table columns={userColumns} dataSource={users} rowKey="id" loading={loading}
             pagination={{ pageSize: 15 }} style={{ background: '#fff', borderRadius: 8 }} />
+        </div>
+      ),
+    }] : []),
+    ...(user.role === 'admin' ? [{
+      key: 'ai',
+      label: <span><RobotOutlined /> AI 设置</span>,
+      children: (
+        <div style={{ maxWidth: 680 }}>
+          {aiConfig && (
+            <Alert
+              style={{ marginBottom: 20, borderRadius: 10 }}
+              showIcon
+              type={aiConfig.mode === 'real' ? 'success' : aiConfig.mode === 'local' ? 'warning' : 'info'}
+              message={aiConfig.mode === 'real' ? '真实 AI 模式' : aiConfig.mode === 'local' ? '本地兜底模式' : 'AI 功能未启用'}
+              description={
+                aiConfig.mode === 'real'
+                  ? `已配置密钥，AI 返回模型 ${aiConfig.model} 的真实结果。`
+                  : aiConfig.mode === 'local'
+                  ? '未配置有效 API Key，AI 返回预设模板建议。填入密钥并保存后即为真实 AI。'
+                  : 'AI 功能已关闭，全站 AI 建议、分析、问答均不可用。'
+              }
+            />
+          )}
+
+          <div className="admin-panel">
+            <div className="admin-panel-title">AI 服务配置</div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 18, borderBottom: '1px solid var(--border-light)', marginBottom: 20 }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>启用 AI 功能</div>
+                <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>关闭后，全站 AI 建议 / 分析 / 问答将不可用</div>
+              </div>
+              <Switch checked={aiForm.enabled} onChange={v => setAiForm({ ...aiForm, enabled: v })} />
+            </div>
+
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>接口地址 Base URL</div>
+              <Input
+                value={aiForm.baseUrl}
+                onChange={e => setAiForm({ ...aiForm, baseUrl: e.target.value })}
+                placeholder="https://api.openai.com/v1"
+                style={{ borderRadius: 8 }}
+              />
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 6 }}>OpenAI 兼容接口地址，可指向官方或第三方兼容端点</div>
+            </div>
+
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>模型名称</div>
+              <Input
+                value={aiForm.model}
+                onChange={e => setAiForm({ ...aiForm, model: e.target.value })}
+                placeholder="gpt-3.5-turbo"
+                style={{ borderRadius: 8 }}
+              />
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 6 }}>调用的模型，如 gpt-3.5-turbo、gpt-4o-mini 等</div>
+            </div>
+
+            <div style={{ marginBottom: 24 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>API Key</div>
+              <Input.Password
+                value={aiForm.apiKey}
+                onChange={e => setAiForm({ ...aiForm, apiKey: e.target.value })}
+                placeholder={aiConfig?.hasValidKey ? `当前已配置（${aiConfig.keyPreview}），留空保持不变` : '请输入 API Key'}
+                style={{ borderRadius: 8 }}
+                autoComplete="new-password"
+              />
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 6 }}>
+                密钥仅保存在服务器本地数据库，不会完整回传浏览器；留空表示不修改。
+                {aiConfig?.hasValidKey && (
+                  <Popconfirm title="确定清除密钥？" description="清除后回退到本地兜底模式" onConfirm={handleClearKey} okText="清除" cancelText="取消">
+                    <Button type="link" size="small" danger icon={<ClearOutlined />} style={{ padding: 0, marginLeft: 4 }}>清除密钥</Button>
+                  </Popconfirm>
+                )}
+              </div>
+            </div>
+
+            <Space>
+              <Button type="primary" icon={<CheckOutlined />} onClick={handleSaveAI} loading={aiSaving} style={{ borderRadius: 8 }}>
+                保存配置
+              </Button>
+              <Button icon={<ApiOutlined />} onClick={handleTestAI} loading={aiTesting} style={{ borderRadius: 8 }}>
+                测试连接
+              </Button>
+            </Space>
+          </div>
         </div>
       ),
     }] : []),
