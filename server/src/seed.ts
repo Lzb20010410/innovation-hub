@@ -66,6 +66,7 @@ async function seed() {
   run('DELETE FROM favorites');
   run('DELETE FROM comments');
   run('DELETE FROM notifications');
+  run('DELETE FROM attachments');
   run('DELETE FROM innovations');
 
   interface Item {

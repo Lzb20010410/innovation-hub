@@ -1,12 +1,15 @@
-import { Form, Input, Select, Button, Card, message, Tag, Switch, Row, Col } from 'antd';
-import { RobotOutlined, SendOutlined, SaveOutlined, FileTextOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { Form, Input, Select, Button, Card, message, Tag, Switch, Row, Col, Upload } from 'antd';
+import { RobotOutlined, SendOutlined, SaveOutlined, FileTextOutlined, CheckCircleOutlined, UploadOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
-import { innovationAPI, aiAPI } from '../services/api';
+import { innovationAPI, aiAPI, uploadAPI } from '../services/api';
 import type { User } from '../App';
 
 const categories = ['流程优化', '技术创新', '产品创意', '管理改善', '降本增效', '安全环保', '数字化转型', '其他'];
+
+const ALLOWED_EXT = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.zip'];
+const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
 interface Props {
   user: User;
@@ -21,12 +24,49 @@ export default function SubmitPage({ user }: Props) {
   const [previewContent, setPreviewContent] = useState('');
   const [showPreview, setShowPreview] = useState(false);
   const [charCount, setCharCount] = useState(0);
+  const [fileList, setFileList] = useState<any[]>([]);
+
+  // 选文件即上传到 /api/uploads，返回的元数据在提交时随表单一并关联
+  const handleCustomUpload = async (options: any) => {
+    const { file, onSuccess, onError } = options;
+    const fd = new FormData();
+    fd.append('file', file as File);
+    try {
+      const res = await uploadAPI.upload(fd);
+      onSuccess(res.data, file);
+    } catch (err: any) {
+      message.error(err.response?.data?.error || '上传失败');
+      onError(err);
+    }
+  };
+
+  const handleBeforeUpload = (file: File) => {
+    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    if (!ALLOWED_EXT.includes(ext)) {
+      message.error(`不支持的文件类型：${file.name}`);
+      return Upload.LIST_IGNORE;
+    }
+    if (file.size > MAX_FILE_SIZE) {
+      message.error(`文件不能超过 10MB：${file.name}`);
+      return Upload.LIST_IGNORE;
+    }
+    return true;
+  };
+
+  // 提交前移除附件：同时删掉服务器上的孤儿文件
+  const handleRemoveFile = async (file: any) => {
+    const stored = file.response?.stored_name;
+    if (stored) {
+      try { await uploadAPI.remove(stored); } catch { /* 忽略 */ }
+    }
+  };
 
   const handleSubmit = async (status: string) => {
     try {
       const values = await form.validateFields();
       setSubmitting(true);
-      await innovationAPI.create({ ...values, tags: values.tags?.join(','), status });
+      const attachments = fileList.filter(f => f.status === 'done' && f.response).map(f => f.response);
+      await innovationAPI.create({ ...values, tags: values.tags?.join(','), status, attachments });
       message.success(status === 'draft' ? '已保存为草稿' : '投稿成功，等待审核！');
       navigate(status === 'draft' ? '/my' : '/');
     } catch (err: any) {
@@ -148,6 +188,30 @@ export default function SubmitPage({ user }: Props) {
                   ))}
                 </Select>
               </Form.Item>
+
+              <div style={{ marginBottom: 8 }}>
+                <span style={{ fontWeight: 500, color: 'var(--text-primary)' }}>
+                  <PaperClipOutlined style={{ marginRight: 6 }} />附件
+                </span>
+                <span style={{ fontSize: 12, color: 'var(--text-tertiary)', marginLeft: 8 }}>
+                  支持图片 / PDF / Office / 压缩包，单个 ≤10MB，最多 5 个
+                </span>
+              </div>
+              <div style={{ marginBottom: 20 }}>
+                <Upload
+                  fileList={fileList}
+                  multiple
+                  maxCount={5}
+                  listType="picture"
+                  customRequest={handleCustomUpload}
+                  beforeUpload={handleBeforeUpload}
+                  onChange={({ fileList: fl }) => setFileList(fl)}
+                  onRemove={handleRemoveFile}
+                >
+                  <Button icon={<UploadOutlined />} style={{ borderRadius: 8 }}>添加附件</Button>
+                </Upload>
+                <div className="submit-upload-tip">选择后立即上传；图片可在详情页在线预览，PDF 可在线查看，其余提供下载。</div>
+              </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 8 }}>
                 <Button

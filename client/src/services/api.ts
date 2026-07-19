@@ -50,6 +50,13 @@ export const innovationAPI = {
   like: (id: number) => api.post(`/innovations/${id}/like`),
   getLikeStatus: (id: number) => api.get(`/innovations/${id}/like-status`),
   favorite: (id: number) => api.post(`/innovations/${id}/favorite`),
+  deleteAttachment: (id: number, attId: number) => api.delete(`/innovations/${id}/attachments/${attId}`),
+};
+
+export const uploadAPI = {
+  // FormData 由 axios 自动带 boundary，无需手动设 Content-Type
+  upload: (formData: FormData) => api.post('/uploads', formData),
+  remove: (storedName: string) => api.delete(`/uploads/${storedName}`),
 };
 
 export const commentAPI = {

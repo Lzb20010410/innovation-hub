@@ -4,12 +4,13 @@ import {
   EyeOutlined, MessageOutlined,
   UserOutlined, ArrowLeftOutlined, RobotOutlined,
   DeleteOutlined, SendOutlined, ShareAltOutlined,
-  CheckCircleOutlined, ClockCircleOutlined, LoadingOutlined,
+  CheckCircleOutlined, ClockCircleOutlined, LoadingOutlined, PaperClipOutlined,
 } from '@ant-design/icons';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { innovationAPI, commentAPI, aiAPI } from '../services/api';
+import Attachments from '../components/Attachments';
 import dayjs from 'dayjs';
 import type { User } from '../App';
 
@@ -98,6 +99,14 @@ export default function DetailPage({ user }: Props) {
     finally { setAiLoading(false); }
   };
 
+  const handleDeleteAttachment = async (att: any) => {
+    try {
+      await innovationAPI.deleteAttachment(parseInt(id!), att.id);
+      setDetail((prev: any) => ({ ...prev, attachments: prev.attachments.filter((a: any) => a.id !== att.id) }));
+      message.success('附件已删除');
+    } catch { message.error('删除失败'); }
+  };
+
   if (loading) {
     return <div style={{ display: 'flex', justifyContent: 'center', padding: 100 }}><Spin size="large" /></div>;
   }
@@ -147,6 +156,20 @@ export default function DetailPage({ user }: Props) {
           <div className="detail-content">
             <ReactMarkdown>{detail.content}</ReactMarkdown>
           </div>
+
+          {/* 附件 */}
+          {detail.attachments && detail.attachments.length > 0 && (
+            <div className="detail-attachments">
+              <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 14, color: 'var(--text-primary)' }}>
+                <PaperClipOutlined style={{ marginRight: 6 }} />附件 ({detail.attachments.length})
+              </div>
+              <Attachments
+                attachments={detail.attachments}
+                canDelete={!!(user && (user.id === detail.author_id || user.role === 'admin'))}
+                onDelete={handleDeleteAttachment}
+              />
+            </div>
+          )}
 
           {/* 操作栏 */}
           <div className="detail-actions-bar">

@@ -15,6 +15,7 @@ import innovationRoutes from './routes/innovations';
 import commentRoutes from './routes/comments';
 import adminRoutes from './routes/admin';
 import aiRoutes from './routes/ai';
+import uploadsRoutes, { UPLOADS_DIR } from './routes/uploads';
 
 async function main() {
   validateProductionConfig();
@@ -75,6 +76,10 @@ async function main() {
   app.use('/api/comments', commentRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api/ai', aiRoutes);
+  app.use('/api/uploads', uploadsRoutes);
+
+  // 附件静态访问（随机 UUID 文件名，配合详情页公开访问）
+  app.use('/uploads', express.static(UPLOADS_DIR));
 
   const clientDist = path.join(__dirname, '../../client/dist');
   if (fs.existsSync(clientDist)) {

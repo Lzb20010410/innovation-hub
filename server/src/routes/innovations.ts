@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { queryAll, queryOne, run } from '../models/database';
 import { AuthRequest, authenticateToken, requireReviewer } from '../middleware/auth';
+import { deleteFileByStoredName } from './uploads';
 
 const router = Router();
 
@@ -74,17 +75,27 @@ router.get('/:id', (req: AuthRequest, res: Response) => {
     if (!innovation) { res.status(404).json({ error: '创新规划不存在' }); return; }
     run('UPDATE innovations SET views_count = views_count + 1 WHERE id = ?', [req.params.id]);
     innovation.views_count += 1;
+    innovation.attachments = queryAll('SELECT id, stored_name, original_name, mime_type, size FROM attachments WHERE innovation_id = ? ORDER BY id', [req.params.id]);
     res.json(innovation);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
   try {
-    const { title, summary, content, category, tags, cover_image, status = 'pending' } = req.body;
+    const { title, summary, content, category, tags, cover_image, status = 'pending', attachments } = req.body;
     if (!title || !summary || !content || !category) { res.status(400).json({ error: '标题、摘要、内容和分类为必填项' }); return; }
     const finalStatus = status === 'draft' ? 'draft' : 'pending';
     const { lastId } = run('INSERT INTO innovations (title, summary, content, category, tags, cover_image, author_id, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [title, summary, content, category, tags || null, cover_image || null, req.user!.id, finalStatus]);
+    // 关联附件（最多 5 个，元数据来自上传接口返回）
+    if (Array.isArray(attachments)) {
+      for (const att of attachments.slice(0, 5)) {
+        if (att && att.stored_name && att.original_name) {
+          run('INSERT INTO attachments (innovation_id, stored_name, original_name, mime_type, size) VALUES (?, ?, ?, ?, ?)',
+            [lastId, att.stored_name, att.original_name, att.mime_type || null, att.size || 0]);
+        }
+      }
+    }
     if (finalStatus === 'pending') {
       const admins = queryAll("SELECT id FROM users WHERE role IN ('admin', 'reviewer')");
       for (const admin of admins) {
@@ -162,11 +173,28 @@ router.post('/:id/favorite', authenticateToken, (req: AuthRequest, res: Response
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
+router.delete('/:id/attachments/:attId', authenticateToken, (req: AuthRequest, res: Response) => {
+  try {
+    const innovation = queryOne('SELECT * FROM innovations WHERE id = ?', [req.params.id]);
+    if (!innovation) { res.status(404).json({ error: '创新规划不存在' }); return; }
+    if (innovation.author_id !== req.user!.id && req.user!.role !== 'admin') { res.status(403).json({ error: '无权操作' }); return; }
+    const att = queryOne('SELECT * FROM attachments WHERE id = ? AND innovation_id = ?', [req.params.attId, req.params.id]);
+    if (!att) { res.status(404).json({ error: '附件不存在' }); return; }
+    run('DELETE FROM attachments WHERE id = ?', [att.id]);
+    deleteFileByStoredName(att.stored_name);
+    res.json({ message: '附件已删除' });
+  } catch (err: any) { res.status(500).json({ error: err.message }); }
+});
+
 router.delete('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   try {
     const innovation = queryOne('SELECT * FROM innovations WHERE id = ?', [req.params.id]);
     if (!innovation) { res.status(404).json({ error: '创新规划不存在' }); return; }
     if (innovation.author_id !== req.user!.id && req.user!.role !== 'admin') { res.status(403).json({ error: '无权删除' }); return; }
+    // 级联清理附件：先删记录再删磁盘文件
+    const atts = queryAll('SELECT stored_name FROM attachments WHERE innovation_id = ?', [req.params.id]);
+    run('DELETE FROM attachments WHERE innovation_id = ?', [req.params.id]);
+    for (const a of atts) deleteFileByStoredName(a.stored_name);
     run('DELETE FROM innovations WHERE id = ?', [req.params.id]);
     res.json({ message: '删除成功' });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
