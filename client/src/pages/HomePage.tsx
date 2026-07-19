@@ -7,8 +7,11 @@ import {
   UserOutlined,
   ArrowRightOutlined,
   RobotOutlined,
-  ThunderboltOutlined,
   SendOutlined,
+  BulbOutlined,
+  RiseOutlined,
+  AppstoreOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
@@ -83,14 +86,15 @@ export default function HomePage({ user }: Props) {
         {/* 统计 */}
         <div className="stats-grid">
           {[
-            { num: stats?.totalInnovations || 0, label: '创新建议总数' },
-            { num: stats?.monthlyStats?.[0]?.count || 0, label: '本月新增' },
-            { num: 0, label: '待审核' },
-            { num: stats?.totalInnovations || 0, label: '已入库' },
-            { num: stats?.totalLikes + stats?.totalComments || 0, label: '总互动量' },
-            { num: stats?.totalUsers || 0, label: '活跃用户' },
+            { num: stats?.totalInnovations || 0, label: '创新建议', icon: <BulbOutlined /> },
+            { num: stats?.monthlyStats?.[0]?.count || 0, label: '本月新增', icon: <RiseOutlined /> },
+            { num: stats?.categoryStats?.length || 0, label: '覆盖分类', icon: <AppstoreOutlined /> },
+            { num: stats?.totalLikes || 0, label: '获赞总数', icon: <LikeOutlined /> },
+            { num: stats?.totalComments || 0, label: '讨论总数', icon: <MessageOutlined /> },
+            { num: stats?.totalUsers || 0, label: '活跃用户', icon: <TeamOutlined /> },
           ].map((s, i) => (
             <div className="stat-card" key={i}>
+              <div className="stat-icon">{s.icon}</div>
               <div className="stat-number">{s.num.toLocaleString()}</div>
               <div className="stat-label">{s.label}</div>
             </div>

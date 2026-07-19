@@ -111,7 +111,7 @@ export default function MainLayout({ user, onLogout }: Props) {
                 placement="bottomRight"
               >
                 <Avatar
-                  style={{ background: 'var(--primary)', cursor: 'pointer', fontSize: 14, fontWeight: 600 }}
+                  style={{ background: 'var(--gradient-primary)', cursor: 'pointer', fontSize: 14, fontWeight: 600 }}
                 >
                   {user.display_name?.charAt(user.display_name.length - 1) || 'U'}
                 </Avatar>
@@ -121,7 +121,7 @@ export default function MainLayout({ user, onLogout }: Props) {
             <Button
               type="primary"
               onClick={() => navigate('/login')}
-              style={{ borderRadius: 20, fontWeight: 600, height: 36 }}
+              style={{ borderRadius: 10, fontWeight: 600, height: 36 }}
             >
               登录
             </Button>

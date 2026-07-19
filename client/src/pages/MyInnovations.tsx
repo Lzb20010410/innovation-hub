@@ -86,7 +86,7 @@ export default function MyInnovations() {
     <div className="page-container">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
         <div className="section-title" style={{ marginBottom: 0 }}>
-          <EditOutlined style={{ color: '#1677ff' }} /> 我的投稿
+          <EditOutlined style={{ color: 'var(--primary)' }} /> 我的投稿
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/submit')} style={{ borderRadius: 8 }}>
           新建投稿

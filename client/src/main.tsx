@@ -15,7 +15,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           colorPrimary: '#4f46e5',
           borderRadius: 8,
           colorBgContainer: '#ffffff',
-          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
           colorBorder: '#e2e8f0',
           colorBgLayout: '#f8fafc',
           colorText: '#0f172a',

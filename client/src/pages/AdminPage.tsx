@@ -1,8 +1,8 @@
-import { Tabs, Table, Tag, Button, Space, Card, Select, message, Modal, Input, Statistic, Row, Col, Upload, List, Badge, Form } from 'antd';
+import { Tabs, Table, Tag, Button, Space, Card, Select, message, Modal, Input, Row, Col, Upload, List, Badge, Form } from 'antd';
 import {
   CheckOutlined, CloseOutlined, DownloadOutlined, UploadOutlined,
   UserOutlined, FileTextOutlined, BellOutlined, TeamOutlined,
-  BarChartOutlined, UserAddOutlined,
+  BarChartOutlined, UserAddOutlined, LikeOutlined, MessageOutlined,
 } from '@ant-design/icons';
 import { useState, useEffect } from 'react';
 import { adminAPI, innovationAPI } from '../services/api';
@@ -209,34 +209,39 @@ export default function AdminPage({ user }: Props) {
         <div>
           <Row gutter={16} style={{ marginBottom: 24 }}>
             {[
-              { title: '创新方案', value: stats?.totalInnovations || 0, color: '#1677ff' },
-              { title: '用户总数', value: stats?.totalUsers || 0, color: '#52c41a' },
-              { title: '总点赞数', value: stats?.totalLikes || 0, color: '#eb2f96' },
-              { title: '总评论数', value: stats?.totalComments || 0, color: '#fa8c16' },
+              { title: '创新方案', value: stats?.totalInnovations || 0, icon: <FileTextOutlined />, bg: '#eef2ff', color: '#4f46e5' },
+              { title: '用户总数', value: stats?.totalUsers || 0, icon: <TeamOutlined />, bg: '#ecfdf5', color: '#10b981' },
+              { title: '总点赞数', value: stats?.totalLikes || 0, icon: <LikeOutlined />, bg: '#fdf2f8', color: '#ec4899' },
+              { title: '总评论数', value: stats?.totalComments || 0, icon: <MessageOutlined />, bg: '#fffbeb', color: '#f59e0b' },
             ].map(s => (
-              <Col span={6} key={s.title}>
-                <Card style={{ borderRadius: 12 }}>
-                  <Statistic title={s.title} value={s.value} valueStyle={{ color: s.color, fontWeight: 700 }} />
-                </Card>
+              <Col xs={12} lg={6} key={s.title} style={{ marginBottom: 16 }}>
+                <div className="admin-stat-card">
+                  <div className="admin-stat-icon" style={{ background: s.bg, color: s.color }}>{s.icon}</div>
+                  <div className="admin-stat-meta">
+                    <div className="admin-stat-num">{s.value.toLocaleString()}</div>
+                    <div className="admin-stat-label">{s.title}</div>
+                  </div>
+                </div>
               </Col>
             ))}
           </Row>
           {stats?.categoryStats && (
-            <Card title="分类分布" style={{ borderRadius: 12 }}>
+            <div className="admin-panel">
+              <div className="admin-panel-title">分类分布</div>
               {stats.categoryStats.map((c: any) => (
-                <div key={c.category} style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
-                  <span style={{ width: 100 }}>{c.category}</span>
-                  <div style={{ flex: 1, background: '#f0f0f0', borderRadius: 4, height: 24, marginRight: 12 }}>
-                    <div style={{
-                      width: `${Math.min(100, (c.count / (stats.totalInnovations || 1)) * 100)}%`,
-                      background: 'var(--gradient-primary)', borderRadius: 4, height: '100%',
-                      display: 'flex', alignItems: 'center', justifyContent: 'flex-end', paddingRight: 8,
-                      color: '#fff', fontSize: 12, fontWeight: 600, minWidth: 30,
-                    }}>{c.count}</div>
+                <div className="admin-cat-row" key={c.category}>
+                  <span className="admin-cat-label">{c.category}</span>
+                  <div className="admin-cat-track">
+                    <div
+                      className="admin-cat-fill"
+                      style={{ width: `${Math.min(100, (c.count / (stats.totalInnovations || 1)) * 100)}%` }}
+                    >
+                      {c.count}
+                    </div>
                   </div>
                 </div>
               ))}
-            </Card>
+            </div>
           )}
         </div>
       ),
@@ -282,9 +287,9 @@ export default function AdminPage({ user }: Props) {
           <List
             dataSource={notifications}
             renderItem={(item: any) => (
-              <List.Item style={{ background: item.is_read ? '#fff' : '#f0f7ff', padding: '12px 16px', borderRadius: 8, marginBottom: 8 }}>
+              <List.Item style={{ background: item.is_read ? '#fff' : 'var(--primary-bg)', padding: '12px 16px', borderRadius: 8, marginBottom: 8 }}>
                 <List.Item.Meta
-                  avatar={<BellOutlined style={{ fontSize: 20, color: item.is_read ? '#999' : '#1677ff' }} />}
+                  avatar={<BellOutlined style={{ fontSize: 20, color: item.is_read ? 'var(--text-tertiary)' : 'var(--primary)' }} />}
                   title={<span style={{ fontWeight: item.is_read ? 400 : 600 }}>{item.title}</span>}
                   description={
                     <div>
@@ -305,7 +310,7 @@ export default function AdminPage({ user }: Props) {
   return (
     <div className="page-container">
       <div className="section-title">
-        <UserOutlined style={{ color: '#1677ff' }} /> {user.role === 'admin' ? '管理后台' : '评审中心'}
+        <UserOutlined style={{ color: 'var(--primary)' }} /> {user.role === 'admin' ? '管理后台' : '评审中心'}
       </div>
       <Card style={{ borderRadius: 12 }}>
         <Tabs items={tabItems} />

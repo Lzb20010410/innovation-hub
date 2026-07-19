@@ -99,8 +99,8 @@ export default function LoginPage({ onLogin }: Props) {
   return (
     <div className="login-container">
       <div className="login-box">
-        <div style={{ textAlign: 'center', marginBottom: 6 }}>
-          <BulbOutlined style={{ fontSize: 32, color: '#4f46e5' }} />
+        <div className="login-brand">
+          <BulbOutlined />
         </div>
         <h2>创新规划建议库</h2>
         <p className="login-subtitle">激发创意 · 驱动创新 · 共创未来</p>

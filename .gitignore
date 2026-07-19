@@ -19,6 +19,7 @@ server/.env.smoke
 # Database & runtime data
 server/data/*.db
 server/data/*.db-*
+server/data/*.db.bak*
 server/data/*.sqlite
 server/data/*.sqlite-*
 
