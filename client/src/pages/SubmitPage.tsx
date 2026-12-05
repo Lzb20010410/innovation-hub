@@ -250,7 +250,7 @@ export default function SubmitPage({ user }: Props) {
               block
               onClick={handleAiSuggest}
               loading={aiLoading}
-              style={{ marginTop: 12, borderRadius: 8, border: '1px solid #e9d5ff', color: '#7c3aed', fontWeight: 500 }}
+              style={{ marginTop: 12, borderRadius: 8, border: '1px solid var(--border)', color: 'var(--primary)', fontWeight: 500 }}
             >
               获取 AI 建议
             </Button>

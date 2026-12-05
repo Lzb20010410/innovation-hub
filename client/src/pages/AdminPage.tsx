@@ -258,7 +258,7 @@ export default function AdminPage({ user }: Props) {
         <div>
           <Row gutter={16} style={{ marginBottom: 24 }}>
             {[
-              { title: '创新方案', value: stats?.totalInnovations || 0, icon: <FileTextOutlined />, bg: '#eef2ff', color: '#4f46e5' },
+              { title: '创新方案', value: stats?.totalInnovations || 0, icon: <FileTextOutlined />, bg: 'var(--primary-bg)', color: 'var(--primary)' },
               { title: '用户总数', value: stats?.totalUsers || 0, icon: <TeamOutlined />, bg: '#ecfdf5', color: '#10b981' },
               { title: '总点赞数', value: stats?.totalLikes || 0, icon: <LikeOutlined />, bg: '#fdf2f8', color: '#ec4899' },
               { title: '总评论数', value: stats?.totalComments || 0, icon: <MessageOutlined />, bg: '#fffbeb', color: '#f59e0b' },

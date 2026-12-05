@@ -79,7 +79,9 @@ async function main() {
   app.use('/api/uploads', uploadsRoutes);
 
   // 附件静态访问（随机 UUID 文件名，配合详情页公开访问）
-  app.use('/uploads', express.static(UPLOADS_DIR));
+  app.use('/uploads', express.static(UPLOADS_DIR), (_req, res) => {
+    res.status(404).json({ error: '附件不存在或已被删除' });
+  });
 
   const clientDist = path.join(__dirname, '../../client/dist');
   if (fs.existsSync(clientDist)) {

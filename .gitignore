@@ -41,3 +41,6 @@ Thumbs.db
 
 # Vite
 client/node_modules/.vite/
+
+# Local design previews and session artifacts
+.superpowers/

@@ -1,238 +1,218 @@
-import { Row, Col, Card, Input, Pagination, Empty, Spin, Select } from 'antd';
-import {
-  SearchOutlined,
-  EyeOutlined,
-  LikeOutlined,
-  MessageOutlined,
-  UserOutlined,
-  FireOutlined,
-  CheckCircleOutlined,
-} from '@ant-design/icons';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { Alert, Button, Input, Pagination, Empty, Spin, Select } from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
+import { useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
 import { innovationAPI } from '../services/api';
+import ProjectCard from '../components/ProjectCard';
+import type { CollectionProject } from '../components/ProjectCard';
+import '../styles/collection.css';
 
 const categories = ['全部', '数字化转型', '绿色节能', '降本增效', '用户体验', '流程优化', '技术创新', '产品创意', '管理改善', '安全环保', '其他'];
-
-const categoryColors: Record<string, string> = {
-  '流程优化': '#3b82f6', '技术创新': '#8b5cf6', '产品创意': '#ec4899',
-  '管理改善': '#f59e0b', '降本增效': '#10b981', '安全环保': '#06b6d4',
-  '数字化转型': '#4f46e5', '绿色节能': '#22c55e', '用户体验': '#f43f5e', '其他': '#64748b',
-};
-const categoryBgs: Record<string, string> = {
-  '流程优化': '#eff6ff', '技术创新': '#f5f3ff', '产品创意': '#fdf2f8',
-  '管理改善': '#fffbeb', '降本增效': '#ecfdf5', '安全环保': '#ecfeff',
-  '数字化转型': '#eef2ff', '绿色节能': '#f0fdf4', '用户体验': '#fff1f2', '其他': '#f8fafc',
-};
-
 const sortOptions = [
   { value: 'latest', label: '最新发布' },
   { value: 'hot', label: '最受欢迎' },
   { value: 'views', label: '浏览最多' },
   { value: 'comments', label: '讨论最多' },
 ];
+const pageSize = 12;
 
-export default function ExplorePage() {
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const [list, setList] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState(searchParams.get('search') || '');
-  const [category, setCategory] = useState(searchParams.get('category') || '全部');
-  const [sort, setSort] = useState('latest');
+interface Results {
+  key: string;
+  status: 'loading' | 'success' | 'error';
+  items: CollectionProject[];
+  total: number;
+}
 
-  const fetchData = (p: number = page) => {
-    setLoading(true);
-    const params: any = { page: p, limit: 12, sort };
-    if (category !== '全部') params.category = category;
-    if (search) params.search = search;
-    innovationAPI.getList(params)
-      .then(res => { setList(res.data.data); setTotal(res.data.total); })
-      .catch(() => {})
-      .finally(() => setLoading(false));
+interface QueryChanges {
+  search?: string;
+  category?: string;
+  sort?: string;
+  page?: number;
+}
+
+export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const search = searchParams.get('search')?.trim() || '';
+  const requestedCategory = searchParams.get('category') || '全部';
+  const category = categories.includes(requestedCategory) ? requestedCategory : '全部';
+  const requestedSort = searchParams.get('sort') || 'latest';
+  const sort = sortOptions.some(option => option.value === requestedSort) ? requestedSort : 'latest';
+  const requestedPage = Number(searchParams.get('page') || 1);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= Math.floor(Number.MAX_SAFE_INTEGER / pageSize) ? requestedPage : 1;
+  const queryKey = JSON.stringify([search, category, sort, page]);
+  const [draftSearch, setDraftSearch] = useState(search);
+  const [attempt, setAttempt] = useState(0);
+  const [results, setResults] = useState<Results>({ key: '', status: 'loading', items: [], total: 0 });
+  const resultsHeading = useRef<HTMLDivElement>(null);
+  const loading = results.key !== queryKey || results.status === 'loading';
+  const hasFilters = Boolean(search || category !== '全部' || sort !== 'latest' || page !== 1 || draftSearch);
+
+  useEffect(() => { setDraftSearch(search); }, [search]);
+
+  useEffect(() => {
+    let active = true;
+    setResults(previous => previous.key === queryKey && previous.status === 'success'
+      ? previous
+      : { key: queryKey, status: 'loading', items: [], total: 0 });
+    innovationAPI.getList({
+      page,
+      limit: pageSize,
+      sort,
+      ...(search ? { search } : {}),
+      ...(category !== '全部' ? { category } : {}),
+    })
+      .then(res => {
+        if (!active) return;
+        const { data, total } = res.data;
+        if (!Array.isArray(data) || !Number.isSafeInteger(total) || total < 0) throw new Error('Invalid project list');
+        const lastPage = Math.max(1, Math.ceil(total / pageSize));
+        if (page > lastPage) {
+          setSearchParams(previous => {
+            const next = new URLSearchParams(previous);
+            if (lastPage === 1) next.delete('page');
+            else next.set('page', String(lastPage));
+            return next;
+          }, { replace: true });
+          return;
+        }
+        setResults({ key: queryKey, status: 'success', items: data, total });
+      })
+      .catch(() => {
+        if (active) setResults({ key: queryKey, status: 'error', items: [], total: 0 });
+      });
+    return () => { active = false; };
+  }, [search, category, sort, page, queryKey, attempt, refreshKey, setSearchParams]);
+
+  const commitQuery = (changes: QueryChanges) => {
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous);
+      Object.entries(changes).forEach(([key, value]) => {
+        if (value === '' || (key === 'category' && value === '全部') || (key === 'sort' && value === 'latest') || (key === 'page' && value === 1)) {
+          next.delete(key);
+        } else {
+          next.set(key, String(value));
+        }
+      });
+      return next;
+    });
   };
 
-  useEffect(() => { fetchData(1); setPage(1); }, [category, sort]);
-
-  const handleSearch = () => { setPage(1); fetchData(1); };
-  const handlePageChange = (p: number) => {
-    setPage(p); fetchData(p);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const resetFilters = () => {
+    setDraftSearch('');
+    commitQuery({ search: '', category: '全部', sort: 'latest', page: 1 });
   };
-
-  const getDaysAgo = (dateStr: string) => {
-    const days = Math.floor((Date.now() - new Date(dateStr).getTime()) / 86400000);
-    if (days <= 0) return '今天';
-    if (days < 7) return `${days}天前`;
-    return `${Math.floor(days / 7)}周前`;
-  };
-
-  const featured = list.length > 0 ? list[0] : null;
-  const rest = list.slice(1);
 
   return (
-    <div className="page-container">
-      <div className="explore-header">
-        <h1>探索创新建议</h1>
-        <p>发现来自全公司的优质创新想法</p>
-      </div>
+    <div className="collection-page">
+      <header className="collection-heading">
+        <div>
+          <span className="collection-eyebrow">EXPLORE THE COLLECTION</span>
+          <h1>探索创新成果</h1>
+          <p>按关键词与分类查找项目，阅读方案、方法与实践经验。</p>
+        </div>
+      </header>
 
-      <div className="explore-search">
-        <Input
-          size="large"
-          placeholder="搜索建议标题、关键词..."
-          prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          onPressEnter={handleSearch}
-          allowClear
-          style={{ borderRadius: 10, height: 46, border: '1px solid var(--border)', fontSize: 15 }}
-        />
-      </div>
-
-      <div className="explore-tabs">
-        {categories.map(cat => (
-          <div
-            key={cat}
-            className={`explore-tab ${category === cat ? 'explore-tab-active' : ''}`}
-            onClick={() => setCategory(cat)}
-          >
-            {cat}
+      <section className="collection-filters" aria-label="项目搜索与筛选">
+        <div className="collection-filter-toolbar">
+          <form className="collection-search" role="search" onSubmit={event => {
+            event.preventDefault();
+            const value = draftSearch.trim();
+            setDraftSearch(value);
+            commitQuery({ search: value, page: 1 });
+          }}>
+            <Input
+              size="large"
+              aria-label="搜索项目标题、摘要或关键词"
+              placeholder="搜索项目标题、摘要或关键词"
+              prefix={<SearchOutlined aria-hidden="true" />}
+              value={draftSearch}
+              onChange={event => {
+                const value = event.target.value;
+                setDraftSearch(value);
+                if (!value) commitQuery({ search: '', page: 1 });
+              }}
+              allowClear
+            />
+            <Button size="large" type="primary" htmlType="submit">搜索</Button>
+          </form>
+          <div className="collection-sort">
+            <label htmlFor="collection-sort-select">排序</label>
+            <Select
+              id="collection-sort-select"
+              aria-label="项目排序"
+              value={sort}
+              onChange={value => commitQuery({ sort: value, page: 1 })}
+              options={sortOptions}
+              size="large"
+            />
           </div>
-        ))}
-        <Select
-          value={sort}
-          onChange={setSort}
-          options={sortOptions}
-          className="explore-sort-btn"
-          variant="borderless"
-          style={{ fontSize: 13 }}
-        />
-      </div>
+        </div>
+        <div className="collection-filter-bottom">
+          <div className="collection-categories" role="group" aria-label="项目分类">
+            {categories.map(item => (
+              <Button
+                key={item}
+                type="text"
+                className={`collection-category${category === item ? ' collection-category--active' : ''}`}
+                aria-pressed={category === item}
+                onClick={() => commitQuery({ category: item, page: 1 })}
+              >
+                {item}
+              </Button>
+            ))}
+          </div>
+          <Button type="link" className="collection-reset" onClick={resetFilters} disabled={!hasFilters}>重置筛选</Button>
+        </div>
+      </section>
 
-      {loading ? (
-        <div style={{ display: 'flex', justifyContent: 'center', padding: 80 }}><Spin size="large" /></div>
-      ) : list.length === 0 ? (
-        <Empty description="暂无创新方案" style={{ padding: 80 }} />
-      ) : (
-        <>
-          <Row gutter={[20, 20]}>
-            {/* 精选大卡片 */}
-            {featured && (
-              <Col xs={24} lg={14}>
-                <Card
-                  className="featured-card fade-in-up"
-                  hoverable
-                  onClick={() => navigate(`/detail/${featured.id}`)}
-                  style={{ height: '100%', cursor: 'pointer' }}
-                >
-                  <div className="card-top-row">
-                    <span className="card-category" style={{ background: categoryBgs[featured.category], color: categoryColors[featured.category] }}>
-                      {featured.category}
-                    </span>
-                    <span style={{ fontSize: 12, color: 'var(--primary)', fontWeight: 600 }}>
-                      <CheckCircleOutlined /> 精选
-                    </span>
-                  </div>
-                  <div className="card-title">{featured.title}</div>
-                  <div className="card-summary">{featured.summary}</div>
-                  <div className="card-footer">
-                    <span className="card-author">
-                      <span className="card-author-avatar">{featured.author_name?.charAt(0)}</span>
-                      {featured.author_name}
-                      {featured.author_department && <span style={{ color: 'var(--text-tertiary)' }}> · {featured.author_department}</span>}
-                    </span>
-                    <div className="card-stats">
-                      <span><LikeOutlined /> {featured.likes_count}</span>
-                      <span><EyeOutlined /> {featured.views_count >= 1000 ? `${(featured.views_count / 1000).toFixed(1)}k` : featured.views_count}</span>
-                    </div>
-                  </div>
-                </Card>
-              </Col>
-            )}
-
-            {/* 右侧小卡片 */}
-            <Col xs={24} lg={10}>
-              <Row gutter={[12, 12]}>
-                {rest.slice(0, 3).map((item, index) => (
-                  <Col span={24} key={item.id}>
-                    <Card
-                      className="innovation-card fade-in-up"
-                      style={{ animationDelay: `${index * 0.08}s`, cursor: 'pointer' }}
-                      hoverable
-                      onClick={() => navigate(`/detail/${item.id}`)}
-                    >
-                      <div className="card-top-row">
-                        <span className="card-category" style={{ background: categoryBgs[item.category], color: categoryColors[item.category] }}>
-                          {item.category}
-                        </span>
-                        <span className="card-badge">{getDaysAgo(item.created_at)}</span>
-                      </div>
-                      <div className="card-title">{item.title}</div>
-                      <div className="card-summary" style={{ WebkitLineClamp: 2 }}>{item.summary}</div>
-                      <div className="card-footer">
-                        <span className="card-author">
-                          <span className="card-author-avatar">{item.author_name?.charAt(0)}</span>
-                          {item.author_name}
-                        </span>
-                        <div className="card-stats">
-                          <span><LikeOutlined /> {item.likes_count}</span>
-                        </div>
-                      </div>
-                    </Card>
-                  </Col>
-                ))}
-              </Row>
-            </Col>
-          </Row>
-
-          {/* 剩余卡片 */}
-          {rest.length > 3 && (
-            <Row gutter={[16, 16]} style={{ marginTop: 20 }}>
-              {rest.slice(3).map((item, index) => (
-                <Col xs={24} sm={12} lg={8} key={item.id}>
-                  <Card
-                    className="innovation-card fade-in-up"
-                    style={{ animationDelay: `${index * 0.05}s`, cursor: 'pointer' }}
-                    hoverable
-                    onClick={() => navigate(`/detail/${item.id}`)}
-                  >
-                    <div className="card-top-row">
-                      <span className="card-category" style={{ background: categoryBgs[item.category], color: categoryColors[item.category] }}>
-                        {item.category}
-                      </span>
-                      <span className="card-badge">
-                        {item.status === 'approved' && <><CheckCircleOutlined /> 已通过</>}
-                        {' '}{getDaysAgo(item.created_at)}
-                      </span>
-                    </div>
-                    <div className="card-title">{item.title}</div>
-                    <div className="card-summary">{item.summary}</div>
-                    <div className="card-footer">
-                      <span className="card-author">
-                        <span className="card-author-avatar">{item.author_name?.charAt(0)}</span>
-                        {item.author_name}
-                      </span>
-                      <div className="card-stats">
-                        <span><LikeOutlined /> {item.likes_count}</span>
-                        <span><EyeOutlined /> {item.views_count}</span>
-                      </div>
-                    </div>
-                  </Card>
-                </Col>
-              ))}
-            </Row>
-          )}
-
-          {total > 12 && (
-            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 32 }}>
-              <Pagination current={page} total={total} pageSize={12} onChange={handlePageChange} showSizeChanger={false} />
+      <section className="collection-section" aria-label="项目搜索结果" aria-busy={loading}>
+        <div className="collection-section-heading collection-results-heading" ref={resultsHeading}>
+          <h2>项目目录</h2>
+          <span className="collection-result-count" role="status" aria-live="polite">
+            {loading ? '正在查找项目…' : results.status === 'error' ? '暂时无法获取结果' : `共 ${results.total.toLocaleString('zh-CN')} 个项目`}
+          </span>
+        </div>
+        {loading ? (
+          <div className="collection-boundary collection-boundary--results" role="status"><Spin size="large" /><p>正在加载项目…</p></div>
+        ) : results.status === 'error' ? (
+          <div className="collection-boundary">
+            <Alert
+              type="error"
+              showIcon
+              message="项目加载失败"
+              description="筛选条件已保留，请检查网络后重试。"
+              action={<Button onClick={() => setAttempt(value => value + 1)}>重试</Button>}
+            />
+          </div>
+        ) : results.items.length === 0 ? (
+          <div className="collection-boundary collection-boundary--results">
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search || category !== '全部' ? '没有找到匹配的项目，试试其他关键词或分类。' : '暂无已公开的项目'}>
+              {hasFilters && <Button onClick={resetFilters}>浏览全部项目</Button>}
+            </Empty>
+          </div>
+        ) : (
+          <>
+            <div className="collection-grid">
+              {results.items.map(project => <ProjectCard key={project.id} project={project} headingLevel={3} />)}
             </div>
-          )}
-        </>
-      )}
+            {results.total > pageSize && (
+              <nav className="collection-pagination" aria-label="项目分页">
+                <Pagination
+                  current={page}
+                  total={results.total}
+                  pageSize={pageSize}
+                  showSizeChanger={false}
+                  responsive
+                  onChange={value => {
+                    commitQuery({ page: value });
+                    resultsHeading.current?.scrollIntoView({ block: 'start' });
+                  }}
+                />
+              </nav>
+            )}
+          </>
+        )}
+      </section>
     </div>
   );
 }

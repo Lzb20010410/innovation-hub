@@ -1,5 +1,6 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate, type Location } from 'react-router-dom';
 import { useState, useEffect } from 'react';
+import { Spin } from 'antd';
 import MainLayout from './components/MainLayout';
 import LoginPage from './pages/LoginPage';
 import HomePage from './pages/HomePage';
@@ -21,8 +22,14 @@ export interface User {
 }
 
 function App() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const routeState = location.state as { backgroundLocation?: Location } | null;
+  const backgroundLocation = location.pathname.startsWith('/detail/') ? routeState?.backgroundLocation : undefined;
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [collectionVersion, setCollectionVersion] = useState(0);
+  const handleProjectChange = () => setCollectionVersion(value => value + 1);
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -53,21 +60,22 @@ function App() {
 
   if (loading) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
-        <div className="logo-icon" style={{ fontSize: 48, animation: 'pulse 1.5s infinite' }}>💡</div>
+      <div className="app-loading" role="status" aria-label="正在加载创新成果库">
+        <Spin size="large" />
       </div>
     );
   }
 
   return (
-    <Routes>
+    <>
+    <Routes location={backgroundLocation || location}>
       <Route path="/login" element={
         user ? <Navigate to="/" /> : <LoginPage onLogin={handleLogin} />
       } />
       <Route element={<MainLayout user={user} onLogout={handleLogout} />}>
-        <Route path="/" element={<HomePage user={user} />} />
-        <Route path="/explore" element={<ExplorePage />} />
-        <Route path="/detail/:id" element={<DetailPage user={user} />} />
+        <Route path="/" element={<HomePage user={user} refreshKey={collectionVersion} />} />
+        <Route path="/explore" element={<ExplorePage refreshKey={collectionVersion} />} />
+        <Route path="/detail/:id" element={<DetailPage user={user} onProjectChange={handleProjectChange} />} />
         <Route path="/submit" element={
           user ? <SubmitPage user={user} /> : <Navigate to="/login" />
         } />
@@ -82,6 +90,12 @@ function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" />} />
     </Routes>
+    {backgroundLocation && (
+      <Routes>
+        <Route path="/detail/:id" element={<DetailPage user={user} modal onClose={() => navigate(-1)} onProjectChange={handleProjectChange} />} />
+      </Routes>
+    )}
+    </>
   );
 }
 

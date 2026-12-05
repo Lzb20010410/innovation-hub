@@ -1,5 +1,5 @@
 import { Form, Input, Button, message, Tabs } from 'antd';
-import { UserOutlined, LockOutlined, MailOutlined, TeamOutlined, IdcardOutlined, BulbOutlined } from '@ant-design/icons';
+import { UserOutlined, LockOutlined, MailOutlined, TeamOutlined, IdcardOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { authAPI } from '../services/api';
@@ -100,10 +100,13 @@ export default function LoginPage({ onLogin }: Props) {
     <div className="login-container">
       <div className="login-box">
         <div className="login-brand">
-          <BulbOutlined />
+          <svg viewBox="0 0 36 40" fill="none" aria-hidden="true">
+            <path d="m3 8 15-6 15 6v24l-15 6-15-6V8Z" stroke="currentColor" strokeWidth="1.4" />
+            <path d="m3 8 15 6 15-6M18 14v24M10 5v25l15 6" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
         </div>
-        <h2>创新规划建议库</h2>
-        <p className="login-subtitle">激发创意 · 驱动创新 · 共创未来</p>
+        <h1>创新成果库</h1>
+        <p className="login-subtitle">登录后录入成果、参与讨论与交流</p>
 
         {allowRegistration ? (
           <Tabs centered items={[

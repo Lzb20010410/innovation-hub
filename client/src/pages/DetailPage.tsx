@@ -1,322 +1,491 @@
-import { Row, Col, Button, Tag, Spin, Input, List, Avatar, message, Popconfirm, Divider } from 'antd';
+import { Alert, Avatar, Button, ConfigProvider, Image, Input, Modal, Popconfirm, Spin, Tag } from 'antd';
 import {
-  LikeOutlined, LikeFilled, StarOutlined, StarFilled,
-  EyeOutlined, MessageOutlined,
-  UserOutlined, ArrowLeftOutlined, RobotOutlined,
-  DeleteOutlined, SendOutlined, ShareAltOutlined,
-  CheckCircleOutlined, ClockCircleOutlined, LoadingOutlined, PaperClipOutlined,
+  ArrowLeftOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseOutlined,
+  DeleteOutlined, DownloadOutlined, ExpandOutlined, EyeOutlined, FileOutlined,
+  LikeFilled, LikeOutlined, MessageOutlined, PaperClipOutlined, RobotOutlined,
+  SendOutlined, ShareAltOutlined, ShrinkOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { innovationAPI, commentAPI, aiAPI } from '../services/api';
-import Attachments from '../components/Attachments';
 import dayjs from 'dayjs';
+import { isAxiosError } from 'axios';
+import { innovationAPI, commentAPI, aiAPI } from '../services/api';
+import { attUrl, formatSize, isImageAtt, isPdfAtt } from '../components/Attachments';
+import type { AttachmentMeta } from '../components/Attachments';
 import type { User } from '../App';
+import '../styles/project-reader.css';
 
 interface Props {
   user: User | null;
+  modal?: boolean;
+  onClose?: () => void;
+  onProjectChange?: () => void;
 }
 
-export default function DetailPage({ user }: Props) {
-  const { id } = useParams();
+interface Project {
+  id: number;
+  title: string;
+  summary?: string;
+  content?: string;
+  category?: string;
+  tags?: string;
+  author_id: number;
+  author_name?: string;
+  author_department?: string;
+  status: string;
+  created_at?: string;
+  reviewed_at?: string;
+  reject_reason?: string;
+  views_count: number;
+  likes_count: number;
+  comments_count: number;
+  ai_suggestion?: string;
+  attachments?: AttachmentMeta[];
+}
+
+interface Comment {
+  id: number;
+  user_id: number;
+  user_name?: string;
+  user_department?: string;
+  created_at?: string;
+  content: string;
+}
+
+type Chapter = 'overview' | 'content' | 'materials' | 'ai' | 'comments' | 'review';
+type LoadError = { notFound: boolean; message: string };
+const statusText: Record<string, string> = {
+  approved: '已入库', pending: '待审核', rejected: '已驳回', draft: '草稿',
+};
+
+function dateText(value?: string, time = false) {
+  return value && dayjs(value).isValid() ? dayjs(value).format(time ? 'YYYY-MM-DD HH:mm' : 'YYYY-MM-DD') : '未记录';
+}
+
+function errorText(error: unknown, fallback: string) {
+  if (isAxiosError(error)) {
+    if (!error.response) return `${fallback}：网络连接失败或请求超时，请重试。`;
+    const reason = error.response.data?.error;
+    if (typeof reason === 'string') return `${fallback}：${reason}`;
+  }
+  return fallback;
+}
+
+export default function DetailPage(props: Props) {
+  const { id = '' } = useParams();
+  useLayoutEffect(() => {
+    if (!props.modal) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Route overlays unmount immediately, before Ant's normal close animation can restore focus.
+    return () => { if (opener?.isConnected) opener.focus({ preventScroll: true }); };
+  }, [props.modal]);
+  // A new project/account gets fresh state; no previous report or toggle state leaks into it.
+  return <ProjectReader key={`${id}:${props.user?.id ?? 'guest'}`} {...props} id={id} />;
+}
+
+function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Props & { id: string }) {
   const navigate = useNavigate();
-  const [detail, setDetail] = useState<any>(null);
-  const [comments, setComments] = useState<any[]>([]);
-  const [liked, setLiked] = useState(false);
-  const [favorited, setFavorited] = useState(false);
-  const [commentText, setCommentText] = useState('');
+  const uid = useId();
+  const projectId = /^\d+$/.test(id) ? Number(id) : NaN;
+  const validId = Number.isSafeInteger(projectId) && projectId > 0;
+  const [detail, setDetail] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<LoadError | null>(null);
+  const [detailAttempt, setDetailAttempt] = useState(0);
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(true);
+  const [commentsError, setCommentsError] = useState('');
+  const [commentsAttempt, setCommentsAttempt] = useState(0);
+  const [liked, setLiked] = useState<boolean | null>(null);
+  const [likeLoading, setLikeLoading] = useState(!!user);
+  const [likeError, setLikeError] = useState('');
+  const [likeAttempt, setLikeAttempt] = useState(0);
+  // There is no favorite-status endpoint. Null means unknown, not "not saved".
+  const [favorited, setFavorited] = useState<boolean | null>(null);
+  const [commentText, setCommentText] = useState('');
   const [aiSuggestion, setAiSuggestion] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [commentLoading, setCommentLoading] = useState(false);
+  const [pending, setPending] = useState<Set<string>>(new Set());
+  const pendingRef = useRef(new Set<string>());
+  const alive = useRef(true);
+  const [actionError, setActionError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
+  const shareInput = useRef<HTMLInputElement>(null);
+  const shareButton = useRef<HTMLButtonElement>(null);
+  const [activeChapter, setActiveChapter] = useState<Chapter>('overview');
+  const scroller = useRef<HTMLDivElement>(null);
+  const sectionRefs = useRef<Partial<Record<Chapter, HTMLElement>>>({});
+  const [preview, setPreview] = useState({ visible: false, current: 0 });
+  const [opened, setOpened] = useState(!modal);
+  const closeButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!id) return;
-    const nid = parseInt(id);
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     setLoading(true);
-    Promise.all([
-      innovationAPI.getDetail(nid),
-      commentAPI.getList(nid),
-    ]).then(([detailRes, commentsRes]) => {
-      setDetail(detailRes.data);
-      setComments(commentsRes.data);
-      if (detailRes.data.ai_suggestion) setAiSuggestion(detailRes.data.ai_suggestion);
-    }).catch(() => message.error('加载失败'))
-      .finally(() => setLoading(false));
-    if (user) {
-      innovationAPI.getLikeStatus(nid).then(res => setLiked(res.data.liked)).catch(() => {});
+    setLoadError(null);
+    setDetail(null);
+    setAiSuggestion('');
+    if (!validId) {
+      setLoadError({ notFound: true, message: '项目地址无效，请返回项目库重新选择。' });
+      setLoading(false);
+      return;
     }
-  }, [id, user]);
+    innovationAPI.getDetail(projectId).then(res => {
+      if (cancelled) return;
+      setDetail(res.data);
+      setAiSuggestion(res.data.ai_suggestion || '');
+    }).catch(error => {
+      if (cancelled) return;
+      const notFound = isAxiosError(error) && error.response?.status === 404;
+      setLoadError({ notFound, message: notFound ? '项目不存在或已被移除。' : errorText(error, '项目加载失败') });
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    // API helpers do not accept AbortSignal; ignore every stale response on cleanup.
+    return () => { cancelled = true; };
+  }, [projectId, validId, detailAttempt]);
 
-  const handleLike = async () => {
-    if (!user) { message.warning('请先登录'); return; }
+  useEffect(() => {
+    let cancelled = false;
+    if (!validId) return;
+    setCommentsLoading(true);
+    setCommentsError('');
+    commentAPI.getList(projectId).then(res => {
+      if (!cancelled) setComments(res.data);
+    }).catch(error => {
+      if (!cancelled) setCommentsError(errorText(error, '讨论加载失败'));
+    }).finally(() => { if (!cancelled) setCommentsLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, validId, commentsAttempt]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user || !validId) { setLikeLoading(false); return; }
+    setLikeLoading(true);
+    setLikeError('');
+    innovationAPI.getLikeStatus(projectId).then(res => {
+      if (!cancelled) setLiked(res.data.liked);
+    }).catch(error => {
+      if (!cancelled) setLikeError(errorText(error, '点赞状态加载失败'));
+    }).finally(() => { if (!cancelled) setLikeLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, validId, user?.id, likeAttempt]);
+
+  useEffect(() => {
+    if (shareUrl) {
+      shareInput.current?.focus({ preventScroll: true });
+      shareInput.current?.select();
+    }
+  }, [shareUrl]);
+
+  const attachments = detail?.attachments || [];
+  const images = attachments.filter(isImageAtt);
+  const chapters: { key: Chapter; label: string }[] = [
+    { key: 'overview', label: '概览' },
+    ...(detail?.content ? [{ key: 'content' as const, label: '项目正文' }] : []),
+    ...(attachments.length ? [{ key: 'materials' as const, label: '成果资料' }] : []),
+    { key: 'ai', label: 'AI 分析' },
+    { key: 'comments', label: '交流讨论' },
+    ...(detail?.status ? [{ key: 'review' as const, label: '审核记录' }] : []),
+  ];
+  const chapterKeys = chapters.map(chapter => chapter.key).join(',');
+
+  useEffect(() => {
+    const container = scroller.current;
+    if (!container || !detail || !opened) return;
+    let frame = 0;
+    const updateChapter = () => {
+      frame = 0;
+      const keys = chapterKeys.split(',') as Chapter[];
+      let current = keys[0];
+      const boundary = container.getBoundingClientRect().top + 72;
+      for (const key of keys) {
+        const section = sectionRefs.current[key];
+        if (section && section.getBoundingClientRect().top <= boundary) current = key;
+      }
+      if (container.scrollTop > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 3) {
+        current = keys[keys.length - 1];
+      }
+      setActiveChapter(current);
+    };
+    const queueUpdate = () => { if (!frame) frame = requestAnimationFrame(updateChapter); };
+    container.addEventListener('scroll', queueUpdate, { passive: true });
+    const resize = new ResizeObserver(queueUpdate);
+    resize.observe(container);
+    if (container.firstElementChild) resize.observe(container.firstElementChild);
+    updateChapter();
+    return () => {
+      container.removeEventListener('scroll', queueUpdate);
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [detail, opened, chapterKeys]);
+
+  const goToChapter = (key: Chapter) => {
+    const container = scroller.current;
+    const section = sectionRefs.current[key];
+    if (!container || !section) return;
+    const top = section.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 28;
+    section.querySelector<HTMLElement>('h1, h2')?.focus({ preventScroll: true });
+    container.scrollTo({ top: Math.max(0, top), behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    setActiveChapter(key);
+  };
+
+  const requireLogin = () => {
+    if (user) return true;
+    setActionError('请先登录后再进行此操作。');
+    return false;
+  };
+
+  // Synchronous ref guard also rejects rapid clicks before React has rendered disabled controls.
+  const mutate = async (key: string, failure: string, work: () => Promise<(() => void)>) => {
+    if (!requireLogin() || pendingRef.current.has(key)) return;
+    pendingRef.current.add(key);
+    setPending(new Set(pendingRef.current));
+    setActionError('');
+    setFeedback('');
     try {
-      const res = await innovationAPI.like(parseInt(id!));
+      const apply = await work();
+      if (alive.current) apply();
+      if (key === 'like' || key === 'comment' || key.startsWith('comment-')) onProjectChange?.();
+    } catch (error) {
+      if (alive.current) setActionError(errorText(error, failure));
+    } finally {
+      pendingRef.current.delete(key);
+      if (alive.current) setPending(new Set(pendingRef.current));
+    }
+  };
+
+  const handleLike = () => mutate('like', '点赞操作失败', async () => {
+    const res = await innovationAPI.like(projectId);
+    return () => {
       setLiked(res.data.liked);
-      setDetail((prev: any) => ({ ...prev, likes_count: prev.likes_count + (res.data.liked ? 1 : -1) }));
-    } catch { message.error('操作失败'); }
-  };
+      setDetail(prev => prev && ({ ...prev, likes_count: Math.max(0, Number(prev.likes_count || 0) + (res.data.liked ? 1 : -1)) }));
+      setFeedback(res.data.liked ? '已点赞' : '已取消点赞');
+    };
+  });
 
-  const handleFavorite = async () => {
-    if (!user) { message.warning('请先登录'); return; }
-    try {
-      const res = await innovationAPI.favorite(parseInt(id!));
+  const handleFavorite = () => mutate('favorite', '收藏操作失败', async () => {
+    const res = await innovationAPI.favorite(projectId);
+    return () => {
       setFavorited(res.data.favorited);
-      message.success(res.data.favorited ? '已收藏' : '已取消收藏');
-    } catch { message.error('操作失败'); }
+      setFeedback(res.data.favorited ? '已收藏' : '已取消收藏');
+    };
+  });
+
+  const handleComment = () => {
+    const content = commentText.trim();
+    if (!content) return;
+    return mutate('comment', '评论发表失败', async () => {
+      const res = await commentAPI.create(projectId, { content });
+      return () => {
+        setComments(prev => [res.data, ...prev]);
+        setCommentText('');
+        setDetail(prev => prev && ({ ...prev, comments_count: Number(prev.comments_count || 0) + 1 }));
+        setFeedback('评论已发表');
+      };
+    });
   };
 
-  const handleComment = async () => {
-    if (!user) { message.warning('请先登录'); return; }
-    if (!commentText.trim()) return;
-    setCommentLoading(true);
+  const handleDeleteComment = (commentId: number) => mutate(`comment-${commentId}`, '评论删除失败', async () => {
+    await commentAPI.delete(commentId);
+    return () => {
+      setComments(prev => prev.filter(comment => comment.id !== commentId));
+      setDetail(prev => prev && ({ ...prev, comments_count: Math.max(0, Number(prev.comments_count || 0) - 1) }));
+      setFeedback('评论已删除');
+    };
+  });
+
+  const handleDeleteAttachment = (attachment: AttachmentMeta) => {
+    if (attachment.id === undefined) return;
+    return mutate(`attachment-${attachment.id}`, '附件删除失败', async () => {
+      await innovationAPI.deleteAttachment(projectId, attachment.id!);
+      return () => {
+        setDetail(prev => prev && ({ ...prev, attachments: prev.attachments?.filter(item => item.id !== attachment.id) }));
+        setFeedback('附件已删除');
+      };
+    });
+  };
+
+  const handleAiAnalyze = () => mutate('ai', 'AI 分析失败', async () => {
+    const res = await aiAPI.analyze(projectId);
+    return () => { setAiSuggestion(res.data.suggestion); setFeedback('AI 分析已更新'); };
+  });
+
+  const handleShare = async () => {
+    if (pendingRef.current.has('share')) return;
+    pendingRef.current.add('share');
+    setPending(new Set(pendingRef.current));
+    const url = new URL(`/detail/${encodeURIComponent(id)}`, window.location.origin).href;
     try {
-      const res = await commentAPI.create(parseInt(id!), { content: commentText });
-      setComments(prev => [res.data, ...prev]);
-      setCommentText('');
-      setDetail((prev: any) => ({ ...prev, comments_count: prev.comments_count + 1 }));
-      message.success('评论成功');
-    } catch { message.error('评论失败'); }
-    finally { setCommentLoading(false); }
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      if (alive.current) { setShareUrl(''); setFeedback('项目直达链接已复制'); }
+    } catch {
+      if (alive.current) { setShareUrl(url); setFeedback('无法自动复制，请复制下方项目链接。'); }
+    } finally {
+      pendingRef.current.delete('share');
+      if (alive.current) setPending(new Set(pendingRef.current));
+    }
   };
 
-  const handleDeleteComment = async (commentId: number) => {
-    try {
-      await commentAPI.delete(commentId);
-      setComments(prev => prev.filter(c => c.id !== commentId));
-      setDetail((prev: any) => ({ ...prev, comments_count: prev.comments_count - 1 }));
-      message.success('已删除');
-    } catch { message.error('删除失败'); }
-  };
+  const close = () => { if (onClose) onClose(); else navigate('/explore'); };
+  const sectionId = (key: Chapter) => `${uid}-${key}`;
+  const sectionProps = (key: Chapter) => ({
+    id: sectionId(key),
+    ref: (element: HTMLElement | null) => { if (element) sectionRefs.current[key] = element; else delete sectionRefs.current[key]; },
+    'aria-labelledby': `${sectionId(key)}-heading`,
+  });
+  const heading = (key: Chapter, title: string) => (
+    <h2 id={`${sectionId(key)}-heading`} className="pr-section-title" tabIndex={-1}>{title}</h2>
+  );
+  const canDeleteAttachments = !!user && (user.id === detail?.author_id || user.role === 'admin');
 
-  const handleAiAnalyze = async () => {
-    setAiLoading(true);
-    try {
-      const res = await aiAPI.analyze(parseInt(id!));
-      setAiSuggestion(res.data.suggestion);
-    } catch { message.error('AI分析失败'); }
-    finally { setAiLoading(false); }
-  };
-
-  const handleDeleteAttachment = async (att: any) => {
-    try {
-      await innovationAPI.deleteAttachment(parseInt(id!), att.id);
-      setDetail((prev: any) => ({ ...prev, attachments: prev.attachments.filter((a: any) => a.id !== att.id) }));
-      message.success('附件已删除');
-    } catch { message.error('删除失败'); }
-  };
-
-  if (loading) {
-    return <div style={{ display: 'flex', justifyContent: 'center', padding: 100 }}><Spin size="large" /></div>;
-  }
-  if (!detail) {
-    return <div className="page-container"><div className="empty-state">方案不存在</div></div>;
-  }
-
-  const statusText: Record<string, string> = { approved: '已入库', pending: '待审核', rejected: '已驳回', draft: '草稿' };
-
-  return (
-    <div className="page-container">
-      <div className="detail-back" onClick={() => navigate(-1)}>
-        <ArrowLeftOutlined /> 返回探索
-      </div>
-
-      <Row gutter={24}>
-        {/* 左侧主内容 */}
-        <Col xs={24} lg={17}>
-          <div className="detail-status-badge">
-            <CheckCircleOutlined /> {statusText[detail.status] || detail.status}
+  const reader = (
+    <div className={`project-reader${modal ? '' : ' project-reader-page'}`} lang="zh-CN">
+      <header className="pr-toolbar">
+        <div className="pr-toolbar-main">
+          <div className="pr-toolbar-copy">
+            <span className="pr-toolbar-eyebrow">创新成果库 / 项目阅读</span>
+            <span className="pr-toolbar-title">{detail?.title || '项目详情'}</span>
           </div>
-
-          <Tag style={{ background: '#eef2ff', color: '#4f46e5', border: 'none', fontWeight: 600, marginBottom: 12 }}>
-            {detail.category}
-          </Tag>
-
-          <h1 className="detail-page-title">{detail.title}</h1>
-
-          <div className="detail-meta">
-            <div className="detail-meta-author">
-              <div className="detail-author-avatar">
-                {detail.author_name?.charAt(0) || <UserOutlined />}
-              </div>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>{detail.author_name}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                  {detail.author_department} · {dayjs(detail.created_at).format('YYYY-MM-DD')}
-                </div>
-              </div>
-            </div>
-            <div style={{ marginLeft: 'auto', display: 'flex', gap: 16, color: 'var(--text-tertiary)', fontSize: 13 }}>
-              <span><EyeOutlined /> {detail.views_count.toLocaleString()}</span>
-              <span><MessageOutlined /> {detail.comments_count}</span>
-            </div>
+          <div className="pr-toolbar-actions">
+            <Button ref={shareButton} icon={<ShareAltOutlined />} onClick={handleShare} disabled={!detail} loading={pending.has('share')} aria-label="复制项目直达链接">分享</Button>
+            {modal ? <>
+              <Button className="pr-expand" icon={expanded ? <ShrinkOutlined /> : <ExpandOutlined />} onClick={() => setExpanded(value => !value)} aria-pressed={expanded} aria-label={expanded ? '还原阅读窗口大小' : '展开阅读窗口至接近全屏'}>{expanded ? '还原' : '展开'}</Button>
+              <Button ref={closeButton} icon={<CloseOutlined />} onClick={close} aria-label="关闭项目阅读窗口">关闭</Button>
+            </> : <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/explore')}>返回项目库</Button>}
           </div>
-
-          <div className="detail-content">
-            <ReactMarkdown>{detail.content}</ReactMarkdown>
-          </div>
-
-          {/* 附件 */}
-          {detail.attachments && detail.attachments.length > 0 && (
-            <div className="detail-attachments">
-              <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 14, color: 'var(--text-primary)' }}>
-                <PaperClipOutlined style={{ marginRight: 6 }} />附件 ({detail.attachments.length})
+        </div>
+        <div className="pr-feedback" role="status" aria-live="polite">{feedback}</div>
+        {actionError && <Alert className="pr-action-error" type="error" showIcon message={actionError} closable onClose={() => setActionError('')} />}
+        {shareUrl && <div className="pr-share-fallback">
+          <label htmlFor={`${uid}-share`}>项目直达链接</label>
+          <input id={`${uid}-share`} ref={shareInput} readOnly value={shareUrl} onFocus={event => event.target.select()} />
+          <Button onClick={() => { shareButton.current?.focus({ preventScroll: true }); setShareUrl(''); }} aria-label="收起手动复制链接">收起</Button>
+        </div>}
+      </header>
+      <div className="pr-body">
+        <aside className="pr-rail">
+          <span className="pr-rail-label">阅读目录</span>
+          <nav className="pr-chapters" aria-label="项目章节">
+            {chapters.map((chapter, index) => <button key={chapter.key} type="button" className="pr-chapter" disabled={!detail} onClick={() => goToChapter(chapter.key)} aria-controls={detail ? sectionId(chapter.key) : undefined} aria-current={activeChapter === chapter.key ? 'location' : undefined}>
+              <span className="pr-chapter-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>{chapter.label}
+            </button>)}
+          </nav>
+          <p className="pr-rail-note">专注内容<br />让经验被看见</p>
+        </aside>
+        <div ref={scroller} className="pr-scroll" role="region" aria-label="项目阅读内容，可滚动" tabIndex={0} aria-busy={loading}>
+          {loading ? <div className="pr-load-state" role="status"><Spin size="large" /><p>正在加载项目…</p></div> : loadError || !detail ? <div className="pr-load-state" role="alert">
+            <h1>{loadError?.notFound ? '未找到项目' : '暂时无法加载项目'}</h1>
+            <p>{loadError?.message || '请稍后重试。'}</p>
+            <div className="pr-inline-actions"><Button type="primary" onClick={() => setDetailAttempt(value => value + 1)}>重新加载</Button><Button onClick={modal ? close : () => navigate('/explore')}>{modal ? '关闭阅读' : '返回项目库'}</Button></div>
+          </div> : <article className="pr-article">
+            <header className="pr-intro" {...sectionProps('overview')}>
+              <div className="pr-kicker">
+                {detail.category && <span>{detail.category}</span>}
+                <Tag className={`pr-status pr-status-${detail.status}`} icon={detail.status === 'approved' ? <CheckCircleOutlined /> : detail.status === 'pending' ? <ClockCircleOutlined /> : undefined}>{statusText[detail.status] || detail.status}</Tag>
               </div>
-              <Attachments
-                attachments={detail.attachments}
-                canDelete={!!(user && (user.id === detail.author_id || user.role === 'admin'))}
-                onDelete={handleDeleteAttachment}
-              />
-            </div>
-          )}
-
-          {/* 操作栏 */}
-          <div className="detail-actions-bar">
-            <div
-              className={`detail-action-btn ${liked ? 'detail-action-btn-active' : ''}`}
-              onClick={handleLike}
-            >
-              {liked ? <LikeFilled /> : <LikeOutlined />} {detail.likes_count} 点赞
-            </div>
-            <div className="detail-action-btn" onClick={() => navigate(`/detail/${id}#comments`)}>
-              <MessageOutlined /> {detail.comments_count} 评论
-            </div>
-            <div
-              className={`detail-action-btn ${favorited ? 'detail-action-btn-active' : ''}`}
-              onClick={handleFavorite}
-            >
-              {favorited ? <StarFilled /> : <StarOutlined />} 收藏
-            </div>
-            <div className="detail-action-btn" onClick={handleAiAnalyze}>
-              {aiLoading ? <LoadingOutlined /> : <RobotOutlined />} AI 分析
-            </div>
-            <div className="detail-action-btn">
-              <ShareAltOutlined /> 分享
-            </div>
-          </div>
-
-          {aiSuggestion && (
-            <div className="ai-suggestion-box">
-              <h4><RobotOutlined /> AI 智能分析建议</h4>
-              <ReactMarkdown>{aiSuggestion}</ReactMarkdown>
-            </div>
-          )}
-
-          {/* 评论区 */}
-          <div className="comment-section" id="comments">
-            <h3>评论 ({detail.comments_count})</h3>
-
-            {user && (
-              <div className="comment-input-box">
-                <Input.TextArea
-                  value={commentText}
-                  onChange={e => setCommentText(e.target.value)}
-                  placeholder="写下你的看法..."
-                  rows={3}
-                  variant="borderless"
-                  style={{ background: 'transparent', resize: 'none' }}
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
-                  <Button
-                    type="primary"
-                    icon={<SendOutlined />}
-                    onClick={handleComment}
-                    loading={commentLoading}
-                    disabled={!commentText.trim()}
-                    style={{ borderRadius: 8 }}
-                  >
-                    发表
-                  </Button>
-                </div>
+              <h1 className="pr-title" id={`${sectionId('overview')}-heading`} tabIndex={-1}>{detail.title}</h1>
+              {detail.summary && <p className="pr-summary">{detail.summary}</p>}
+              <dl className="pr-metadata">
+                <div><dt>投稿人</dt><dd>{detail.author_name || '未记录'}</dd></div>
+                <div><dt>所属部门</dt><dd>{detail.author_department || '未填写'}</dd></div>
+                <div><dt>创建日期</dt><dd>{dateText(detail.created_at)}</dd></div>
+              </dl>
+              <div className="pr-overview-footer">
+                <div className="pr-tags" aria-label="项目标签">{detail.tags?.split(',').map(tag => tag.trim()).filter(Boolean).map((tag, index) => <Tag key={`${tag}-${index}`}>{tag}</Tag>)}</div>
+                <span className="pr-stats"><EyeOutlined /> {Number(detail.views_count || 0).toLocaleString()} 次浏览</span>
               </div>
-            )}
-
-            {comments.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-tertiary)' }}>
-                暂无评论，来发表第一条评论吧
+              <div className="pr-project-actions" aria-label="项目互动">
+                <Button icon={liked ? <LikeFilled /> : <LikeOutlined />} aria-pressed={liked ?? undefined} onClick={handleLike} loading={pending.has('like') || likeLoading} disabled={!!likeError} className={liked ? 'pr-selected' : ''}>{Number(detail.likes_count || 0)} 点赞</Button>
+                <Button icon={favorited ? <StarFilled /> : <StarOutlined />} aria-pressed={favorited ?? undefined} aria-describedby={favorited === null ? `${uid}-favorite-note` : undefined} className={favorited ? 'pr-selected' : ''} onClick={handleFavorite} loading={pending.has('favorite')}>{favorited ? '取消收藏' : '收藏'}</Button>
+                <Button icon={<MessageOutlined />} onClick={() => goToChapter('comments')}>{Number(detail.comments_count || 0)} 条讨论</Button>
+                <Button icon={<RobotOutlined />} onClick={() => goToChapter('ai')}>AI 分析</Button>
               </div>
-            ) : (
-              <List
-                dataSource={comments}
-                renderItem={(item: any) => (
-                  <div className="comment-item">
-                    <div style={{ display: 'flex', gap: 12 }}>
-                      <Avatar style={{ background: 'var(--primary-bg)', color: 'var(--primary)', fontWeight: 600, flexShrink: 0 }}>
-                        {item.user_name?.charAt(0)}
-                      </Avatar>
-                      <div style={{ flex: 1 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <div>
-                            <span style={{ fontWeight: 600, fontSize: 14 }}>{item.user_name}</span>
-                            {item.user_department && <span style={{ color: 'var(--text-tertiary)', fontSize: 12, marginLeft: 6 }}>· {item.user_department}</span>}
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ color: 'var(--text-tertiary)', fontSize: 12 }}>
-                              {dayjs(item.created_at).format('YYYY-MM-DD HH:mm')}
-                            </span>
-                            {user && (user.id === item.user_id || user.role === 'admin') && (
-                              <Popconfirm title="确定删除？" onConfirm={() => handleDeleteComment(item.id)}>
-                                <Button type="text" size="small" icon={<DeleteOutlined />} danger />
-                              </Popconfirm>
-                            )}
-                          </div>
-                        </div>
-                        <p style={{ margin: '8px 0 0', color: 'var(--text-primary)', lineHeight: 1.7, fontSize: 14 }}>
-                          {item.content}
-                        </p>
-                      </div>
+              {favorited === null && <p className="pr-note" id={`${uid}-favorite-note`}>收藏状态暂不可读取，点击将切换收藏并显示结果。</p>}
+              {likeError && <Alert type="error" showIcon message={likeError} action={<Button size="small" onClick={() => setLikeAttempt(value => value + 1)}>重试</Button>} />}
+            </header>
+
+            {detail.content && <section className="pr-section" {...sectionProps('content')}>
+              {heading('content', '项目正文')}
+              <div className="pr-prose"><ReactMarkdown>{detail.content}</ReactMarkdown></div>
+            </section>}
+
+            {attachments.length > 0 && <section className="pr-section" {...sectionProps('materials')}>
+              {heading('materials', '成果资料')}
+              <p className="pr-note"><PaperClipOutlined /> {attachments.length} 份附件 · 由投稿人提供</p>
+              <Image.PreviewGroup items={images.map(attachment => ({ src: attUrl(attachment), alt: attachment.original_name }))} preview={{ visible: preview.visible, current: preview.current, onVisibleChange: visible => setPreview(value => ({ ...value, visible })), onChange: current => setPreview(value => ({ ...value, current })) }}>
+                <ul className="pr-materials">
+                  {attachments.map(attachment => <li key={attachment.id ?? attachment.stored_name} className="pr-material">
+                    {isImageAtt(attachment) ? <button type="button" className="pr-thumbnail" aria-label={`预览图片：${attachment.original_name}`} onClick={() => setPreview({ visible: true, current: images.indexOf(attachment) })}><img src={attUrl(attachment)} alt="" loading="lazy" /></button> : <span className="pr-file-icon" aria-hidden="true"><FileOutlined /></span>}
+                    <div className="pr-material-info"><span>{attachment.original_name}</span><small>{formatSize(attachment.size)}</small></div>
+                    <div className="pr-material-actions">
+                      {isPdfAtt(attachment) && <Button type="text" icon={<EyeOutlined />} href={attUrl(attachment)} target="_blank" rel="noopener noreferrer" aria-label={`在新标签页预览：${attachment.original_name}`}>预览</Button>}
+                      <Button type="text" icon={<DownloadOutlined />} href={attUrl(attachment)} download={attachment.original_name} aria-label={`下载：${attachment.original_name}`}>下载</Button>
+                      {canDeleteAttachments && attachment.id !== undefined && <Popconfirm title="确定删除此附件？" description={attachment.original_name} okText="删除" cancelText="取消" disabled={pending.has(`attachment-${attachment.id}`)} onConfirm={() => handleDeleteAttachment(attachment)}>
+                        <Button type="text" danger icon={<DeleteOutlined />} aria-label={`删除附件：${attachment.original_name}`} loading={pending.has(`attachment-${attachment.id}`)}>删除</Button>
+                      </Popconfirm>}
                     </div>
+                  </li>)}
+                </ul>
+              </Image.PreviewGroup>
+            </section>}
+
+            <section className="pr-section" {...sectionProps('ai')}>
+              {heading('ai', 'AI 分析')}
+              <div className="pr-section-tools"><p className="pr-note">仅供参考，不替代专业判断。仅在点击后请求分析。</p><Button icon={<RobotOutlined />} onClick={handleAiAnalyze} loading={pending.has('ai')}>{aiSuggestion ? '重新分析' : '开始分析'}</Button></div>
+              {pending.has('ai') && <p className="pr-note" role="status">正在分析，请稍候…</p>}
+              {aiSuggestion ? <div className="pr-prose pr-ai-report"><ReactMarkdown>{aiSuggestion}</ReactMarkdown></div> : <p className="pr-empty">尚无 AI 分析报告。{!user && '登录后可手动发起分析。'}</p>}
+            </section>
+
+            <section className="pr-section" {...sectionProps('comments')}>
+              {heading('comments', `交流讨论（${Number(detail.comments_count || 0)}）`)}
+              {user ? <form className="pr-comment-form" onSubmit={event => { event.preventDefault(); void handleComment(); }}>
+                <label htmlFor={`${uid}-comment`}>写下你的看法</label>
+                <Input.TextArea id={`${uid}-comment`} value={commentText} onChange={event => setCommentText(event.target.value)} placeholder="分享经验，或提出一个问题…" rows={3} disabled={pending.has('comment')} />
+                <div className="pr-form-actions"><Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={pending.has('comment')} disabled={!commentText.trim() || commentsLoading || !!commentsError}>发表讨论</Button></div>
+              </form> : <p className="pr-empty">登录后可参与讨论。</p>}
+              {commentsLoading ? <p className="pr-empty" role="status"><Spin size="small" /> 正在加载讨论…</p> : commentsError ? <Alert type="error" showIcon message={commentsError} action={<Button onClick={() => setCommentsAttempt(value => value + 1)}>重试</Button>} /> : comments.length === 0 ? <p className="pr-empty">暂无讨论，欢迎分享你的看法。</p> : <ul className="pr-comments">
+                {comments.map(comment => <li key={comment.id} className="pr-comment">
+                  <Avatar className="pr-avatar">{comment.user_name?.charAt(0) || '访'}</Avatar>
+                  <div className="pr-comment-body">
+                    <div className="pr-comment-meta"><strong>{comment.user_name || '未记录用户'}</strong>{comment.user_department && <span>{comment.user_department}</span>}<time>{dateText(comment.created_at, true)}</time>
+                      {user && (user.id === comment.user_id || user.role === 'admin') && <Popconfirm title="确定删除这条讨论？" okText="删除" cancelText="取消" disabled={pending.has(`comment-${comment.id}`)} onConfirm={() => handleDeleteComment(comment.id)}>
+                        <Button type="text" danger icon={<DeleteOutlined />} aria-label={`删除 ${comment.user_name || '该用户'} 的讨论`} loading={pending.has(`comment-${comment.id}`)}>删除</Button>
+                      </Popconfirm>}
+                    </div>
+                    <p>{comment.content}</p>
                   </div>
-                )}
-              />
-            )}
-          </div>
-        </Col>
+                </li>)}
+              </ul>}
+            </section>
 
-        {/* 右侧审核进度 */}
-        <Col xs={24} lg={7}>
-          <div className="review-timeline" style={{ marginTop: 32 }}>
-            <h4>审核进度</h4>
-            <div className="timeline-item">
-              <div className="timeline-dot timeline-dot-done"><CheckCircleOutlined /></div>
-              <div className="timeline-content">
-                <h5>已提交</h5>
-                <p>{dayjs(detail.created_at).format('YYYY-MM-DD HH:mm')}</p>
-              </div>
-            </div>
-            <div className="timeline-item">
-              <div className={`timeline-dot ${detail.status === 'pending' ? 'timeline-dot-active' : detail.status === 'approved' ? 'timeline-dot-done' : 'timeline-dot-pending'}`}>
-                {detail.status === 'pending' ? <ClockCircleOutlined /> : <CheckCircleOutlined />}
-              </div>
-              <div className="timeline-content">
-                <h5>审核中</h5>
-                <p>创新委员会{detail.status === 'pending' ? ' · 审核中' : ''}</p>
-              </div>
-            </div>
-            <div className="timeline-item">
-              <div className={`timeline-dot ${detail.status === 'approved' ? 'timeline-dot-done' : 'timeline-dot-pending'}`}>
-                <CheckCircleOutlined />
-              </div>
-              <div className="timeline-content">
-                <h5>正式入库</h5>
-                <p>{detail.status === 'approved' && detail.reviewed_at ? dayjs(detail.reviewed_at).format('YYYY-MM-DD') : detail.status === 'approved' ? '已入库' : '等待审核通过后进入'}</p>
-              </div>
-            </div>
-          </div>
-
-          {detail.tags && (
-            <div style={{ marginTop: 16, background: '#fff', borderRadius: 'var(--radius-lg)', padding: 20, border: '1px solid var(--border)' }}>
-              <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>标签</div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {detail.tags.split(',').map((tag: string) => (
-                  <Tag key={tag} style={{ borderRadius: 12, padding: '2px 10px', margin: 0 }}>{tag.trim()}</Tag>
-                ))}
-              </div>
-            </div>
-          )}
-        </Col>
-      </Row>
+            {detail.status && <section className="pr-section" {...sectionProps('review')}>
+              {heading('review', '审核记录')}
+              <ol className="pr-review">
+                <li><span className="pr-review-dot" /><div><strong>{detail.status === 'draft' ? '草稿已创建' : '项目已创建'}</strong><p>{dateText(detail.created_at, true)}</p></div></li>
+                <li className={`pr-review-${detail.status}`}><span className="pr-review-dot" /><div><strong>{statusText[detail.status] || detail.status}</strong>
+                  <p>{detail.status === 'draft' ? '尚未提交审核' : detail.status === 'pending' ? '等待审核，尚未入库' : (detail.status === 'approved' || detail.status === 'rejected') ? (detail.reviewed_at ? dateText(detail.reviewed_at, true) : '审核时间未记录') : '当前项目状态'}</p>
+                  {detail.status === 'rejected' && detail.reject_reason && <p className="pr-reject-reason">驳回原因：{detail.reject_reason}</p>}
+                </div></li>
+              </ol>
+            </section>}
+            <footer className="pr-article-footer"><span>已读至项目末尾</span><Button type="text" onClick={() => goToChapter('overview')}>返回概览 ↑</Button></footer>
+          </article>}
+        </div>
+      </div>
     </div>
   );
+
+  return <ConfigProvider theme={{ token: { colorPrimary: '#155bc4', colorText: '#20242b', colorTextSecondary: '#526072', colorBorder: '#d0dce9', borderRadius: 10, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' } }} getPopupContainer={trigger => trigger?.parentElement || document.body}>
+    {modal ? <Modal open title={detail?.title ? `项目阅读：${detail.title}` : '项目阅读'} footer={null} closable={false} onCancel={close} maskClosable={false} keyboard focusTriggerAfterClose centered width={expanded ? 'calc(100vw - 16px)' : 'min(1200px, calc(100vw - 48px))'} className={`project-reader-modal${expanded ? ' project-reader-expanded' : ''}`} wrapClassName="project-reader-modal-wrap" styles={{ mask: { background: 'rgba(23, 36, 56, 0.50)' } }} afterOpenChange={open => { setOpened(open); if (open) closeButton.current?.focus({ preventScroll: true }); }}>
+      {reader}
+    </Modal> : reader}
+  </ConfigProvider>;
 }

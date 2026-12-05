@@ -12,28 +12,35 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       locale={zhCN}
       theme={{
         token: {
-          colorPrimary: '#4f46e5',
-          borderRadius: 8,
+          colorPrimary: '#155bc4',
+          colorInfo: '#155bc4',
+          colorSuccess: '#23734d',
+          colorWarning: '#936213',
+          colorError: '#bb3542',
+          borderRadius: 10,
           colorBgContainer: '#ffffff',
-          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
-          colorBorder: '#e2e8f0',
-          colorBgLayout: '#f8fafc',
-          colorText: '#0f172a',
-          colorTextSecondary: '#64748b',
+          fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+          colorBorder: '#d0dce9',
+          colorBgLayout: '#eef3f9',
+          colorText: '#20242b',
+          colorTextSecondary: '#526072',
         },
         components: {
           Button: {
-            borderRadius: 8,
-            controlHeight: 38,
+            borderRadius: 10,
+            controlHeight: 44,
+            primaryShadow: 'none',
           },
           Input: {
-            borderRadius: 8,
+            borderRadius: 10,
+            controlHeight: 44,
           },
           Card: {
-            borderRadius: 12,
+            borderRadiusLG: 18,
           },
           Select: {
-            borderRadius: 8,
+            borderRadius: 10,
+            controlHeight: 44,
           },
         },
       }}

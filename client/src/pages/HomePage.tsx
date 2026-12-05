@@ -1,254 +1,232 @@
-import { Row, Col, Card, Spin, Button, Input, message } from 'antd';
-import {
-  FireOutlined,
-  EyeOutlined,
-  LikeOutlined,
-  MessageOutlined,
-  UserOutlined,
-  ArrowRightOutlined,
-  RobotOutlined,
-  SendOutlined,
-  LoadingOutlined,
-  BulbOutlined,
-  RiseOutlined,
-  AppstoreOutlined,
-  TeamOutlined,
-} from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { Alert, Button, Collapse, Empty, Input, Spin, message } from 'antd';
+import { ArrowRightOutlined, RobotOutlined, SendOutlined } from '@ant-design/icons';
+import { isAxiosError } from 'axios';
+import { Link } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { innovationAPI, aiAPI } from '../services/api';
+import ProjectCard from '../components/ProjectCard';
+import type { CollectionProject } from '../components/ProjectCard';
 import type { User } from '../App';
+import '../styles/collection.css';
 
 interface Props {
   user: User | null;
+  refreshKey?: number;
 }
 
-const categoryColors: Record<string, string> = {
-  '流程优化': '#3b82f6',
-  '技术创新': '#8b5cf6',
-  '产品创意': '#ec4899',
-  '管理改善': '#f59e0b',
-  '降本增效': '#10b981',
-  '安全环保': '#06b6d4',
-  '数字化转型': '#4f46e5',
-  '其他': '#64748b',
-};
+interface CollectionStats {
+  totalInnovations: number;
+  totalUsers: number;
+  totalLikes: number;
+  totalComments: number;
+}
 
-const categoryBgs: Record<string, string> = {
-  '流程优化': '#eff6ff',
-  '技术创新': '#f5f3ff',
-  '产品创意': '#fdf2f8',
-  '管理改善': '#fffbeb',
-  '降本增效': '#ecfdf5',
-  '安全环保': '#ecfeff',
-  '数字化转型': '#eef2ff',
-  '其他': '#f8fafc',
-};
-
-export default function HomePage({ user }: Props) {
-  const navigate = useNavigate();
-  const [hotList, setHotList] = useState<any[]>([]);
-  const [stats, setStats] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+export default function HomePage({ user, refreshKey = 0 }: Props) {
+  const [hotList, setHotList] = useState<CollectionProject[]>([]);
+  const [hotLoading, setHotLoading] = useState(true);
+  const [hotError, setHotError] = useState(false);
+  const [hotAttempt, setHotAttempt] = useState(0);
+  const [stats, setStats] = useState<CollectionStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState(false);
+  const [statsAttempt, setStatsAttempt] = useState(0);
   const [askQuestion, setAskQuestion] = useState('');
   const [askedQ, setAskedQ] = useState('');
   const [askAnswer, setAskAnswer] = useState('');
   const [askLoading, setAskLoading] = useState(false);
+  const [askError, setAskError] = useState('');
+  const [askDemo, setAskDemo] = useState(false);
+  const mounted = useRef(false);
+  const askPending = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => { setHotLoading(true); }, [hotAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    setHotError(false);
+    innovationAPI.getHot()
+      .then(res => {
+        if (!Array.isArray(res.data)) throw new Error('Invalid project list');
+        if (active) setHotList(res.data);
+      })
+      .catch(() => { if (active) setHotError(true); })
+      .finally(() => { if (active) setHotLoading(false); });
+    return () => { active = false; };
+  }, [hotAttempt, refreshKey]);
+
+  useEffect(() => { setStatsLoading(true); }, [statsAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    setStatsError(false);
+    innovationAPI.getStats()
+      .then(res => {
+        const data = res.data as CollectionStats;
+        if (![data.totalInnovations, data.totalUsers, data.totalLikes, data.totalComments].every(Number.isFinite)) {
+          throw new Error('Invalid collection statistics');
+        }
+        if (active) setStats(data);
+      })
+      .catch(() => { if (active) setStatsError(true); })
+      .finally(() => { if (active) setStatsLoading(false); });
+    return () => { active = false; };
+  }, [statsAttempt, refreshKey]);
 
   const handleAsk = async () => {
-    const q = askQuestion.trim();
-    if (!q) return;
-    if (!user) { message.warning('请先登录后再向 AI 提问'); return; }
+    const question = askQuestion.trim();
+    if (!question || askPending.current) return;
+    if (!user) {
+      message.warning('请先登录后再向 AI 提问');
+      return;
+    }
+    askPending.current = true;
     setAskLoading(true);
+    setAskError('');
+    setAskAnswer('');
+    setAskDemo(false);
     try {
-      const res = await aiAPI.ask(q);
-      setAskedQ(q);
+      const res = await aiAPI.ask(question);
+      if (typeof res.data.answer !== 'string' || !res.data.answer.trim()) throw new Error('Empty answer');
+      if (!mounted.current) return;
+      setAskedQ(question);
       setAskAnswer(res.data.answer);
+      setAskDemo(res.data.demo === true);
       setAskQuestion('');
-    } catch (err: any) {
-      message.error(err.response?.data?.error || '提问失败，请稍后再试');
+    } catch (error: unknown) {
+      if (mounted.current) {
+        const detail = isAxiosError(error) ? error.response?.data?.error : undefined;
+        setAskError(typeof detail === 'string' ? detail : '暂时无法回答，请稍后重新发送。');
+      }
     } finally {
-      setAskLoading(false);
+      askPending.current = false;
+      if (mounted.current) setAskLoading(false);
     }
   };
 
-  useEffect(() => {
-    Promise.all([
-      innovationAPI.getHot(),
-      innovationAPI.getStats(),
-    ]).then(([hotRes, statsRes]) => {
-      setHotList(hotRes.data);
-      setStats(statsRes.data);
-    }).catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
-
-  if (loading) {
-    return <div style={{ display: 'flex', justifyContent: 'center', padding: 120 }}><Spin size="large" /></div>;
-  }
+  const featured = hotList[0];
+  const projects = hotList.slice(1, 7);
+  const statistics = stats ? [
+    { label: '已收录项目', value: stats.totalInnovations },
+    { label: '已注册成员', value: stats.totalUsers },
+    { label: '累计获赞', value: stats.totalLikes },
+    { label: '累计讨论', value: stats.totalComments },
+  ] : [];
 
   return (
-    <div className="page-container">
-      {/* Hero */}
-      <div className="hero-section">
-        <div className="hero-tag">
-          <RobotOutlined /> AI 智能推荐
+    <div className="collection-page">
+      <header className="collection-heading">
+        <div>
+          <span className="collection-eyebrow">INNOVATION COLLECTION</span>
+          <h1>创新成果库</h1>
+          <p>记录每一份实践，发现值得交流与复用的经验。</p>
         </div>
-        <h2>汇聚每一个创新火花</h2>
-        <p>让好想法被看见、被讨论、被实现</p>
-        <div className="hero-buttons">
-          <Button type="primary" className="hero-btn-primary" onClick={() => navigate('/submit')}>
-            立即投稿
-          </Button>
-          <Button className="hero-btn-ghost" onClick={() => navigate('/explore')}>
-            浏览探索
-          </Button>
-        </div>
+        <Link className="collection-text-link" to="/explore">浏览全部项目 <ArrowRightOutlined aria-hidden="true" /></Link>
+      </header>
 
-        {/* 统计 */}
-        <div className="stats-grid">
-          {[
-            { num: stats?.totalInnovations || 0, label: '创新建议', icon: <BulbOutlined /> },
-            { num: stats?.monthlyStats?.[0]?.count || 0, label: '本月新增', icon: <RiseOutlined /> },
-            { num: stats?.categoryStats?.length || 0, label: '覆盖分类', icon: <AppstoreOutlined /> },
-            { num: stats?.totalLikes || 0, label: '获赞总数', icon: <LikeOutlined /> },
-            { num: stats?.totalComments || 0, label: '讨论总数', icon: <MessageOutlined /> },
-            { num: stats?.totalUsers || 0, label: '活跃用户', icon: <TeamOutlined /> },
-          ].map((s, i) => (
-            <div className="stat-card" key={i}>
-              <div className="stat-icon">{s.icon}</div>
-              <div className="stat-number">{s.num.toLocaleString()}</div>
-              <div className="stat-label">{s.label}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* 主内容区：左 热门推荐 + 右 AI 和分类 */}
-      <Row gutter={24}>
-        <Col xs={24} lg={16}>
-          {/* 热门推荐 */}
-          <div className="section-header">
-            <div className="section-title">
-              <FireOutlined style={{ color: '#ef4444' }} /> 热门推荐
-            </div>
-            <Button type="link" onClick={() => navigate('/explore')} style={{ fontWeight: 500, fontSize: 13 }}>
-              查看全部 <ArrowRightOutlined />
-            </Button>
+      <section className="collection-featured" aria-label="热门项目" aria-busy={hotLoading}>
+        {hotLoading ? (
+          <div className="collection-boundary collection-boundary--featured" role="status">
+            <Spin size="large" /><p>正在加载热门项目…</p>
           </div>
+        ) : hotError ? (
+          <div className="collection-boundary">
+            <Alert
+              type="error"
+              showIcon
+              message="热门项目加载失败"
+              description="请检查网络后重试，或前往全部项目继续浏览。"
+              action={<Button onClick={() => setHotAttempt(value => value + 1)}>重试</Button>}
+            />
+          </div>
+        ) : featured ? (
+          <ProjectCard project={featured} variant="featured" />
+        ) : (
+          <div className="collection-boundary">
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已公开的项目">
+              <Link className="collection-text-link" to="/submit">提交一份创新建议 <ArrowRightOutlined aria-hidden="true" /></Link>
+            </Empty>
+          </div>
+        )}
+      </section>
 
-          {hotList.slice(0, 4).map((item, index) => (
-            <Card
-              key={item.id}
-              className="innovation-card fade-in-up"
-              style={{ animationDelay: `${index * 0.08}s`, marginBottom: 12, cursor: 'pointer' }}
-              onClick={() => navigate(`/detail/${item.id}`)}
-            >
-              <div className="card-top-row">
-                <span className="card-category" style={{ background: categoryBgs[item.category], color: categoryColors[item.category] }}>
-                  {item.category}
-                </span>
-                <span className="card-badge">
-                  {index === 0 && <span className="card-badge-hot"><FireOutlined /> 热门</span>}
-                  {index > 0 && item.created_at && (() => {
-                    const days = Math.floor((Date.now() - new Date(item.created_at).getTime()) / 86400000);
-                    return days <= 0 ? '今天' : `${days}天前`;
-                  })()}
-                </span>
-              </div>
-              <div className="card-title">{item.title}</div>
-              <div className="card-summary">{item.summary}</div>
-              <div className="card-footer">
-                <span className="card-author">
-                  <span className="card-author-avatar">
-                    {item.author_name?.charAt(0) || <UserOutlined />}
-                  </span>
-                  {item.author_name}
-                  {item.author_department && <span style={{ color: 'var(--text-tertiary)' }}> · {item.author_department}</span>}
-                </span>
-                <div className="card-stats">
-                  <span><LikeOutlined /> {item.likes_count}</span>
-                  <span><MessageOutlined /> {item.comments_count}</span>
-                  <span><EyeOutlined /> {item.views_count >= 1000 ? `${(item.views_count / 1000).toFixed(1)}k` : item.views_count}</span>
-                </div>
-              </div>
-            </Card>
-          ))}
-        </Col>
+      <section className="collection-stats" aria-label="成果库统计" aria-busy={statsLoading}>
+        {statsLoading ? (
+          <div className="collection-inline-state" role="status"><Spin size="small" />正在加载统计…</div>
+        ) : statsError ? (
+          <div className="collection-inline-state" role="status">
+            <span>统计暂不可用</span><Button type="link" onClick={() => setStatsAttempt(value => value + 1)}>重试</Button>
+          </div>
+        ) : (
+          <dl className="collection-stats-list">
+            {statistics.map(stat => (
+              <div key={stat.label}><dt>{stat.label}</dt><dd>{stat.value.toLocaleString('zh-CN')}</dd></div>
+            ))}
+          </dl>
+        )}
+      </section>
 
-        <Col xs={24} lg={8}>
-          {/* AI 智能建议 */}
-          <div style={{ marginTop: 50 }}>
-            <div className="ai-card">
-              <div className="ai-card-header">
-                <RobotOutlined /> AI 智能建议
-              </div>
-              <div className="ai-card-content">
-                {askAnswer ? (
-                  <div>
-                    <div style={{ fontSize: 12, color: '#7c3aed', fontWeight: 600, marginBottom: 8 }}>
-                      你问：{askedQ}
-                    </div>
-                    <div className="ai-answer" style={{ maxHeight: 280, overflow: 'auto' }}>
-                      <ReactMarkdown>{askAnswer}</ReactMarkdown>
+      {!hotLoading && !hotError && projects.length > 0 && (
+        <section className="collection-section" aria-labelledby="home-projects-title">
+          <div className="collection-section-heading">
+            <div>
+              <h2 id="home-projects-title">项目一览</h2>
+              <p>继续浏览热门项目，了解不同方向的创新实践。</p>
+            </div>
+            <Link className="collection-text-link" to="/explore">查看全部 <ArrowRightOutlined aria-hidden="true" /></Link>
+          </div>
+          <div className="collection-grid">
+            {projects.map(project => <ProjectCard key={project.id} project={project} />)}
+          </div>
+        </section>
+      )}
+
+      <section className="collection-section" aria-label="AI 问答">
+        <Collapse
+          className="collection-assistant"
+          expandIconPosition="end"
+          items={[{
+            key: 'ask',
+            label: <span className="collection-assistant-heading"><RobotOutlined aria-hidden="true" /><span>问问 AI</span><span className="collection-assistant-hint">按需获取创新思路</span></span>,
+            children: (
+              <div className="collection-assistant-content">
+                <p className="collection-help">描述你希望改善的问题，主动发送后获取回答。请勿输入公司机密或个人敏感信息；回答仅供参考。</p>
+                {!user && <p className="collection-help">使用前请先 <Link to="/login">登录</Link>。</p>}
+                <form className="collection-ask-form" onSubmit={event => { event.preventDefault(); void handleAsk(); }}>
+                  <label htmlFor="collection-question">你的问题</label>
+                  <Input.TextArea
+                    id="collection-question"
+                    value={askQuestion}
+                    onChange={event => setAskQuestion(event.target.value)}
+                    placeholder="例如：如何减少流程中的重复录入？"
+                    autoSize={{ minRows: 2, maxRows: 6 }}
+                    disabled={askLoading}
+                  />
+                  <div className="collection-ask-actions">
+                    <span role="status">{askLoading ? '正在生成回答，请稍候…' : askAnswer ? '回答已生成，可在下方阅读。' : '仅在点击发送后发起问答'}</span>
+                    <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={askLoading} disabled={!askQuestion.trim()}>发送问题</Button>
+                  </div>
+                </form>
+                {askError && <Alert type="error" showIcon message={askError} />}
+                {askAnswer && (
+                  <div className="collection-answer" role="region" aria-label="AI 回答" tabIndex={0}>
+                    <p className="collection-answer-question">你问：{askedQ}</p>
+                    {askDemo && <Alert type="info" showIcon message="演示回答：当前返回的是示例内容，并非实时模型生成。" />}
+                    <div className="collection-answer-markdown">
+                      <ReactMarkdown skipHtml components={{ img: () => null }}>{askAnswer}</ReactMarkdown>
                     </div>
                   </div>
-                ) : (
-                  <>
-                    <p style={{ marginBottom: 10 }}>
-                      根据当前热门趋势，建议重点关注「数字化转型」和「降本增效」两大方向，这两类方案近期获批率较高。
-                    </p>
-                    <p>也可以在下方直接问我，比如"车间质检效率低，有什么创新思路？"</p>
-                  </>
                 )}
               </div>
-              <Input
-                className="ai-card-input"
-                placeholder="问问 AI，有什么创新思路..."
-                value={askQuestion}
-                onChange={e => setAskQuestion(e.target.value)}
-                onPressEnter={handleAsk}
-                disabled={askLoading}
-                suffix={
-                  askLoading
-                    ? <LoadingOutlined style={{ color: '#7c3aed' }} />
-                    : <SendOutlined style={{ color: '#7c3aed', cursor: 'pointer' }} onClick={handleAsk} />
-                }
-                style={{ marginTop: 14 }}
-              />
-            </div>
-          </div>
-
-          {/* 分类分布 */}
-          {stats?.categoryStats && stats.categoryStats.length > 0 && (
-            <div style={{ marginTop: 24 }}>
-              <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 16, color: 'var(--text-primary)' }}>
-                分类分布
-              </div>
-              {stats.categoryStats.map((cat: any) => {
-                const pct = stats.totalInnovations > 0
-                  ? Math.round((cat.count / stats.totalInnovations) * 100) : 0;
-                return (
-                  <div className="category-bar" key={cat.category}>
-                    <div className="category-bar-label">{cat.category}</div>
-                    <div className="category-bar-track">
-                      <div
-                        className="category-bar-fill"
-                        style={{
-                          width: `${Math.max(pct, 5)}%`,
-                          background: categoryColors[cat.category] || '#4f46e5',
-                        }}
-                      />
-                    </div>
-                    <div className="category-bar-value">{pct}%</div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Col>
-      </Row>
+            ),
+          }]}
+        />
+      </section>
     </div>
   );
 }

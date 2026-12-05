@@ -1,279 +1,94 @@
-# 创新规划建议库
+# 创新成果库
 
-> 汇聚全员智慧，激发创新灵感 —— 员工提交创新计划、展示公司创新规划成果的平台。
+收集公司历届创新成果与日常创意项目，支持内容展示、投稿评审、交流和 AI 建议。
 
-## 功能特性
+> **当前定位：受控试用版，不是生产就绪版本。** 可在本机或隔离网络中使用非敏感演示数据评估体验；暂不应直接开放公网，也不应存放公司保密资料。前端更新不代表权限、数据可靠性和审核闭环已全部完善。
 
-- 账号密码登录（默认关闭公开注册，由管理员创建账号）
-- 创新方案展示、投稿、评审、点赞、评论、收藏
-- AI 智能分析建议（可接 OpenAI 兼容 API，无配置时使用内置离线建议）
-- Excel 导入导出
-- 管理后台：用户管理、数据统计、审核、通知
+## 已有能力
 
-## 技术栈
+- 账号登录、管理后台创建用户、角色与审核管理。
+- 成果总览、目录搜索/分类/排序/分页，筛选条件保留在地址中。
+- A5 轻透玻璃导航与控制区；宽屏项目阅读器、章节导航、展开阅读、独立详情链接。
+- 投稿、附件上传与预览、点赞、评论、收藏操作、通知。
+- AI 建议、项目分析及问答，可在后台配置 OpenAI 兼容服务。
+- Excel 导入导出和基础统计。
 
-- **前端**：React + TypeScript + Vite + Ant Design
-- **后端**：Node.js + Express + TypeScript
-- **数据库**：SQLite（[sql.js](https://github.com/sql-js/sql.js) 纯 WASM，零原生编译依赖）
-- **进程守护**：PM2
-- **反代 / HTTPS**：Nginx（可选）
+玻璃效果采用 CSS 背景模糊、透明表面和边缘高光，不是原生 iOS 光学折射。正文与项目卡片保持实底；减少透明度/强制颜色模式下提供不透明降级。分类插图为概念图，不是实际成果图片。
 
----
+## 正式上线前的阻断项
 
-## 目录结构
+| 方面 | 当前限制 |
+| --- | --- |
+| 内容访问权限 | 部分读取接口未限制草稿、待审内容的访问，不能仅依赖页面入口隐藏 |
+| 附件安全 | 上传文件归属、关联及删除授权未形成完整校验 |
+| 身份权限 | JWT 使用签发时的角色，角色变更不能立即撤销已有令牌权限 |
+| 数据可靠性 | sql.js 全库驻内存并覆写文件；多步写入缺少事务，必须单实例，仍有异常中断丢失/损坏风险 |
+| 审核闭环 | 草稿提交、驳回重提以及已通过内容修改后的再审核尚未完整贯通 |
+| AI 边界 | 分析权限、失败回退标识及数据外发边界仍需完善；模板建议不等于真实模型分析 |
+| 业务归档 | 比赛届次、年份、奖项、团队、实际效益等专用归档字段仍需补齐 |
+| 验收 | 尚未完成真实浏览器下的完整登录、投稿、审核、附件、移动端交互验收和备份恢复演练 |
 
-```
-innovation-hub/
-├── client/                 前端（Vite + React）
-├── server/                 后端（Express + TS）
-│   ├── .env.example        环境变量模板
-│   ├── data/               SQLite 数据库文件（运行时生成）
-│   └── dist/               构建产物
-├── scripts/
-│   ├── setup.sh            服务器一键初始化（装 Node/PM2/Nginx）
-│   ├── deploy.sh           构建并以 PM2 发布（裸机部署）
-│   ├── backup-db.sh        数据库备份（建议加入 crontab）
-│   └── restore-db.sh       数据库恢复
-├── deploy/
-│   └── nginx.conf.example  Nginx 反代示例（含 HTTPS + 80 跳转）
-├── Dockerfile              多阶段镜像构建
-├── docker-compose.yml      容器化一键部署
-├── .github/workflows/ci.yml  CI：构建 + 镜像冒烟
-├── ecosystem.config.cjs    PM2 配置（裸机部署用）
-└── package.json            根脚本（npm run deploy / build / seed ...）
-```
+关闭公开注册、配置 HTTPS 或仅使用内网，都不能替代上述应用权限修复。已有功能入口不代表所有业务场景已验收。
 
----
+## 本地与服务器试用
 
-## 本地开发
+详见 [本机与服务器试用部署说明](docs/deployment.md)。说明包含：
 
-```bash
-# 安装依赖
-cd server && npm install && cd ../client && npm install && cd ..
+- Windows PowerShell 本地构建与启动。
+- Linux 服务器单实例运行，通过 SSH 隧道查看，不开放应用公网端口。
+- 首次初始化、演示数据风险、停服备份、更新及验收清单。
+- 正式内网/公网使用的前置条件。
 
-# 配置环境（开发用）
-cp server/.env.example server/.env
-# 开发环境建议: ALLOW_REGISTRATION=true, MIN_PASSWORD_LENGTH=6
+**不要在已有数据环境运行 `npm run seed:demo`。** 它会清空创新项目及相关业务记录，且创建固定弱密码演示账号。`seed` 也必须在应用停止时单独执行；已有管理员不会因重跑 seed 或修改环境变量而自动修改密码。
 
-# 初始化（仅创建管理员；演示数据用 seed:demo）
-cd server && npm run seed:demo && cd ..
+## 技术栈与结构
 
-# 启动
-npm run dev:server   # 端口 3001
-npm run dev:client   # 端口 5173（代理 /api -> 3001）
+- 前端：React 18、TypeScript、Vite 6、Ant Design 5。
+- 后端：Node.js、Express、TypeScript、JWT、sql.js。
+- 构建后的 Express 服务同时托管前端，不需要独立静态站点服务。
+
+```text
+client/src/           页面、组件与样式
+server/src/           API、鉴权、数据模型及初始化
+server/.env.example   环境变量模板，不可原样用于正式环境
+server/data/          运行时数据库与 uploads 附件，禁止提交
+scripts/              既有部署及数据库备份脚本
+deploy/              Nginx 配置参考
+docs/                功能设计和试用部署说明
 ```
 
----
+仓库还保留 Docker、Compose、PM2 和 Nginx 示例，仅作为配置参考，并非生产安全认证。Compose 默认映射所有网卡；不要直接用于当前版本的公网发布。数据库备份脚本只备份数据库，不包含附件，不能单独视作完整备份。当前数据库模型不支持多实例或并行运行服务与 seed。
 
-## 生产部署
+## 常用命令
 
-### 部署场景速查
+在项目根目录运行：
 
-| 场景 | HOST | Nginx | HTTPS | 端口暴露 |
-|------|------|-------|-------|----------|
-| **内网服务器** | `0.0.0.0` | 可选 | 一般不需要 | 直接 `3001` 或经 Nginx `80` |
-| **云服务器（公网）** | `127.0.0.1` | **必须** | **必须**（certbot） | 仅 `80` / `443` |
-
-### 场景 A：内网服务器
-
-前端与后端同进程托管，可不经 Nginx 直接对外。
-
-```bash
-# 1. 在服务器上一次性初始化基础环境（apt 系/Ubuntu/Debian）
-sudo bash scripts/setup.sh
-
-# 2. 上传代码（git clone 或 scp），进入项目根
-cp server/.env.example server/.env
-# 编辑 server/.env：
-#   NODE_ENV=production
-#   HOST=0.0.0.0
-#   JWT_SECRET=$(openssl rand -base64 48)
-#   ADMIN_INITIAL_PASSWORD=<强密码>
-#   ALLOW_REGISTRATION=false
-
-# 3. 部署（构建 + PM2 启动）
-bash scripts/deploy.sh
-
-# 4. 创建管理员账号（首次）
-cd server && npm run seed && cd ..
-
-# 5. PM2 开机自启
-pm2 startup systemd   # 按提示把打印的那条 sudo 命令再执行一次
-pm2 save
-
-# 6. 访问 http://<服务器IP>:3001，用 admin 登录并立即改密
+```sh
+npm ci --prefix server
+npm ci --prefix client
+npm run build
 ```
 
-### 场景 B：云服务器（公网 + HTTPS）
+前后端开发需两个终端，命令和监听范围见部署说明。构建输出为 `client/dist` 和 `server/dist`，生产模式入口为 `server/dist/index.js`。根脚本 `start:prod` 使用 POSIX 环境变量语法，不能直接照搬到 Windows PowerShell。
 
-后端只监听 `127.0.0.1`，由 Nginx 反代并加 HTTPS。
+## AI 与资料保密
 
-```bash
-# 1. 基础环境（含 Nginx）
-sudo bash scripts/setup.sh   # 提示是否装 Nginx 时选 y
+- 后台数据库配置优先于环境变量；已有数据库不能仅靠清空 `.env` 中的 API Key 来保证禁用外发。
+- 后台关闭 AI 时返回未启用提示；启用但无有效密钥时使用本地模板；部分调用失败也会回退模板。
+- 启用真实服务后，用户触发建议/分析时，标题、摘要或正文会按接口用途发送给配置的服务商。
+- 未获得公司授权前，不配置真实外部服务，不发送公司资料。当前未实现附件内容解析后统一参与分析。
+- 数据库也可能包含 AI 配置密钥，备份必须按敏感文件管理。
 
-# 2. 配置生产 env：HOST=127.0.0.1，CORS_ORIGIN=https://你的域名
-cp server/.env.example server/.env
-# 编辑关键项（同上，且 HOST=127.0.0.1）
+## 验证记录与限制
 
-# 3. 构建 + 启动（同上）
-bash scripts/deploy.sh
-cd server && npm run seed && cd ..
+本轮已通过前后端构建、阅读器事件处理回归检查及差异空白检查。可在项目根目录复现局部检查：
 
-# 4. 配置 Nginx
-sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/innovation-hub
-sudo vi /etc/nginx/sites-available/innovation-hub   # 改 server_name 为你的域名
-sudo ln -s /etc/nginx/sites-available/innovation-hub /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-
-# 5. 签发 HTTPS 证书（域名已解析到本机后）
-sudo apt-get install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d innovation.company.com   # 自动续期已由 systemd timer 维护
-
-# 6. PM2 开机自启
-pm2 startup systemd && pm2 save
-
-# 7. 访问 https://你的域名，用 admin 登录并立即改密
+```sh
+npm run build
+node scripts/check-reader.cjs
+git diff --check
 ```
 
-### 场景 C：Docker Compose（云/内网通用，最省心）
+`check-reader.cjs` 使用模拟依赖测试实际阅读器的点赞/评论刷新通知与分享回退焦点处理，不是浏览器端到端测试。浏览器结构检查不等于真实点击验收；当前执行环境的可见浏览器视口不可用，不能据此确认最终视觉、移动端与完整交互体验。构建仍提示 JavaScript 包体积较大，后续需要拆包优化。
 
-无需在宿主机装 Node/PM2，构建与运行全部在容器内完成。适合云服务器或任何装了 Docker 的机器。
-
-```bash
-# 1. 配置生产 env（HOST 默认 0.0.0.0，容器内对外；云服务器可保持默认，
-#    端口映射改为 127.0.0.1:3001:3001 仅经宿主机 Nginx + HTTPS 反代）
-cp server/.env.example server/.env
-# 编辑：NODE_ENV=production、JWT_SECRET=<随机48位>、ADMIN_INITIAL_PASSWORD=<强密码>、ALLOW_REGISTRATION=false
-
-# 2. 构建并启动
-docker compose up -d --build
-
-# 3. 首次创建管理员（一次性）
-docker compose run --rm app node dist/seed.js
-
-# 4. 用 admin 登录并立即改密
-docker compose logs -f app          # 查看日志
-docker compose restart app         # 重启
-docker compose down                # 停止并移除容器（数据保留在 ./server/data）
-```
-
-**Docker 部署要点：**
-- 数据库持久化：宿主机 `./server/data` 挂载到容器，备份/恢复脚本 `scripts/backup-db.sh` / `restore-db.sh` 在宿主机上**照常使用**（直接操作 `./server/data/innovation.db`）。
-- 日志：宿主机 `./logs` 挂载到容器，同时容器 stdout 也由 Docker 日志驱动管理（`docker compose logs`）。
-- 进程守护：由 compose 的 `restart: unless-stopped` 接管，**无需 PM2**。
-- HTTPS：云服务器在宿主机跑 Nginx + certbot 反代到 `127.0.0.1:3001`（把 compose 的 `ports` 改为 `127.0.0.1:3001:3001`），Nginx 配置仍用 `deploy/nginx.conf.example`。
-- 内网：保持 `ports: "3001:3001"`，直接 `http://<服务器IP>:3001` 访问。
-
-### 更新已部署的版本
-
-```bash
-# 裸机（PM2）：拉取新代码后重新构建并零停机重载
-git pull && bash scripts/deploy.sh
-# deploy.sh 内执行 pm2 startOrReload --update-env，会平滑重载
-
-# Docker：重新构建镜像并替换容器（数据保留）
-git pull && docker compose up -d --build
-```
-
----
-
-## 环境变量说明
-
-| 变量 | 说明 | 生产建议 |
-|------|------|----------|
-| `NODE_ENV` | 运行环境 | `production` |
-| `PORT` | 服务端口 | `3001` |
-| `HOST` | 监听地址 | 内网 `0.0.0.0` / 云服务器 `127.0.0.1` |
-| `JWT_SECRET` | JWT 签名密钥 | ≥ 32 位随机串（`NODE_ENV=production` 时强制校验） |
-| `ALLOW_REGISTRATION` | 是否开放注册 | `false` |
-| `CORS_ORIGIN` | 跨域来源（逗号分隔） | 同机留空；前后端分离填前端域名 |
-| `BODY_LIMIT` | 请求体大小上限 | `10mb`（如 Excel/封面更大可上调，nginx 的 `client_max_body_size` 同步上调） |
-| `ADMIN_INITIAL_PASSWORD` | 首次 seed 的管理员密码 | 强密码 ≥ 8 位（生产强制校验） |
-| `SEED_DEMO_DATA` | seed 时写演示数据 | `false` |
-| `MIN_PASSWORD_LENGTH` | 密码最小长度 | `8` |
-| `OPENAI_API_KEY` | AI 接口密钥（可选） | 留空则用内置离线建议 |
-| `OPENAI_BASE_URL` | OpenAI 兼容 API 地址 | `https://api.openai.com/v1` |
-
-> 生产模式下未配置 `JWT_SECRET` 或 `ADMIN_INITIAL_PASSWORD`（或仍为默认弱值）时进程会**直接退出**，避免误用弱配置上线。
-
----
-
-## 用户管理
-
-公开注册关闭时，管理员在 **管理后台 → 用户管理 → 创建用户** 为员工开通账号。
-管理员可设置用户角色：普通用户 / 评审员 / 管理员。
-
----
-
-## AI 功能
-
-- 未配置 `OPENAI_API_KEY` 时使用内置离线建议（按规则模板生成，零外呼）
-- 配置后接入 OpenAI 兼容 API（OpenAI、Azure OpenAI、各类网关均可），模型默认 `gpt-3.5-turbo`
-
----
-
-## 数据备份与恢复
-
-```bash
-# 手动备份（cp 数据库文件到 backups/，保留最近 30 份）
-npm run backup:db
-
-# crontab 每日 2 点自动备份
-crontab -e
-# 加入：
-0 2 * * * /path/to/innovation-hub/scripts/backup-db.sh
-
-# 从备份恢复（覆盖当前数据库，会先把当前库另存为 pre-restore_<时间>.db）
-npm run restore:db -- backups/innovation_20260101_020000.db
-npm run restore:db -- latest        # 恢复最近一次备份
-```
-
-> 恢复前建议先 `pm2 stop innovation-hub` 停服，恢复后 `pm2 restart innovation-hub`。
-
----
-
-## 运维常用命令
-
-```bash
-pm2 status                          # 进程状态
-pm2 logs innovation-hub --lines 100 # 实时日志
-pm2 restart innovation-hub          # 重启
-pm2 reload innovation-hub           # 零停机重载
-pm2 stop innovation-hub             # 停止
-curl http://127.0.0.1:3001/api/health   # 健康检查
-```
-
----
-
-## 关于数据库（sql.js）的重要说明 ⚠️
-
-本项目使用 **sql.js**（SQLite 编译为 WASM）作为数据库：
-
-- **优势**：零原生编译依赖，云服务器和内网部署都无需安装编译工具链，跨平台一致。
-- **约束**：
-  1. **必须单实例**：`ecosystem.config.cjs` 中 `instances: 1`，**切勿改成多实例** —— 多进程同时写同一 .db 文件会损坏数据。
-  2. **整体加载 + 整体写盘**：每次写入会把整个数据库文件覆写回磁盘；数据量增大后内存占用与写入耗时随之上升。
-  3. **崩溃风险**：写盘过程中进程被 kill/掉电，可能损坏 .db 文件 —— 因此**务必开启每日备份**（见上节）。
-- **容量建议**：几千条创新规划、几十到几百用户场景下表现良好；如预期数据量更大或写入频繁，建议后续迁移到 `better-sqlite3`（原生绑定，事务写盘，安全且快）或外部数据库（PostgreSQL/MySQL），届时需移除 `saveDb()` 调用并改用驱动的事务 API。
-
----
-
-## 首次上线安全清单
-
-- [ ] `server/.env` 中 `NODE_ENV=production`
-- [ ] `JWT_SECRET` 为新生成的 ≥32 位随机串（非默认值）
-- [ ] `ADMIN_INITIAL_PASSWORD`为强密码，且首次登录后已修改
-- [ ] `ALLOW_REGISTRATION=false`（除非确需公开注册）
-- [ ] 已配置 PM2 开机自启（`pm2 startup` + `pm2 save`）
-- [ ] 已配置每日数据库备份（crontab）
-- [ ] 公网部署：已配置 Nginx + HTTPS（certbot），仅暴露 80/443，`HOST=127.0.0.1`
-- [ ] 已用 admin 账号走通登录 → 投稿 → 审核 → 点赞/评论 → 导出 主流程
-
----
-
-## 构建产物说明
-
-- `npm run build` 编译前端到 `client/dist/`、后端到 `server/dist/`（已在 `.gitignore` 中忽略）
-- 生产启动入口：`server/dist/index.js`，同时托管 `client/dist/` 静态资源
-- 若启动时未找到 `client/dist/`，生产模式会打印警告（API 仍可用，但前端不可访问）
+`.env`、数据库、附件、日志及 `.superpowers` 本地预览会话文件均应保持在 Git 忽略范围内，不得随源码推送。
