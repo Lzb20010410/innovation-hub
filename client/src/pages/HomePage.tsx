@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { innovationAPI, aiAPI } from '../services/api';
+import { requestAIConsent } from '../services/aiConsent';
 import ProjectCard from '../components/ProjectCard';
 import type { CollectionProject } from '../components/ProjectCard';
 import type { User } from '../App';
@@ -88,10 +89,10 @@ export default function HomePage({ user, refreshKey = 0 }: Props) {
     askPending.current = true;
     setAskLoading(true);
     setAskError('');
-    setAskAnswer('');
-    setAskDemo(false);
     try {
-      const res = await aiAPI.ask(question);
+      const consent = await requestAIConsent('本次输入的问题');
+      if (consent === undefined || !mounted.current) return;
+      const res = await aiAPI.ask(question, consent);
       if (typeof res.data.answer !== 'string' || !res.data.answer.trim()) throw new Error('Empty answer');
       if (!mounted.current) return;
       setAskedQ(question);
@@ -101,7 +102,7 @@ export default function HomePage({ user, refreshKey = 0 }: Props) {
     } catch (error: unknown) {
       if (mounted.current) {
         const detail = isAxiosError(error) ? error.response?.data?.error : undefined;
-        setAskError(typeof detail === 'string' ? detail : '暂时无法回答，请稍后重新发送。');
+        setAskError(typeof detail === 'string' ? detail : error instanceof Error ? error.message : '暂时无法回答，请稍后重新发送。');
       }
     } finally {
       askPending.current = false;
@@ -206,6 +207,7 @@ export default function HomePage({ user, refreshKey = 0 }: Props) {
                     placeholder="例如：如何减少流程中的重复录入？"
                     autoSize={{ minRows: 2, maxRows: 6 }}
                     disabled={askLoading}
+                    maxLength={4000}
                   />
                   <div className="collection-ask-actions">
                     <span role="status">{askLoading ? '正在生成回答，请稍候…' : askAnswer ? '回答已生成，可在下方阅读。' : '仅在点击发送后发起问答'}</span>

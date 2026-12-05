@@ -46,10 +46,13 @@ function one(h, predicate) {
   assert.equal(matches.length, 1);
   return matches[0];
 }
-const project = { id: 7, title: 'Local unit-test project', content: 'Body', author_id: 1, status: 'approved', likes_count: 0, comments_count: 1, attachments: [] };
+let consent, consentFailure, aiCalls = 0, attachmentArgs;
+const project = { id: 7, revision: 3, title: 'Local unit-test project', content: 'Body', author_id: 1, status: 'approved', likes_count: 0, comments_count: 1, attachments: [{ id: 8, stored_name: 'fixture.txt', original_name: 'Fixture notes', size: 10 }] };
 const api = {
   innovationAPI: {
     getDetail: async () => ({ data: project }),
+    getFavoriteStatus: async () => ({ data: { favorited: true } }),
+    deleteAttachment: async (...args) => { attachmentArgs = args; return { data: { status: 'pending', revision: 4, message: '附件已删除，最新版本等待审核' } }; },
     getLikeStatus: async () => ({ data: { liked: false } }),
     like: async () => ({ data: { liked: true } }),
   },
@@ -58,7 +61,7 @@ const api = {
     create: async (_id, data) => ({ data: { id: 3, user_id: 1, ...data } }),
     delete: async () => ({}),
   },
-  aiAPI: {},
+  aiAPI: { analyze: async (_id, permission) => { aiCalls++; assert.deepEqual(permission, { allowExternal: true, configuration: 'fixture-configuration' }); return { data: { suggestion: 'Analysis' } }; } },
 };
 const stubs = Object.fromEntries(['Alert', 'Avatar', 'Button', 'ConfigProvider', 'Modal', 'Popconfirm', 'Spin', 'Tag'].map(x => [x, x]));
 stubs.Image = { PreviewGroup: 'PreviewGroup' };
@@ -78,11 +81,12 @@ vm.runInNewContext(code, {
     if (name === 'dayjs') return () => ({ isValid: () => true, format: () => '2026-12-05' });
     if (name === 'axios') return { isAxiosError: () => false };
     if (name.endsWith('services/api')) return api;
-    if (name.endsWith('components/Attachments')) return { isImageAtt: () => false, isPdfAtt: () => false };
+    if (name.endsWith('services/aiConsent')) return { requestAIConsent: async () => { if (consentFailure) throw consentFailure; return consent; } };
+    if (name.endsWith('components/Attachments')) return { isImageAtt: () => false, isPdfAtt: () => false, attUrl: () => '/uploads/fixture.txt', formatSize: () => '10 B' };
     if (name.endsWith('.css')) return {};
     throw new Error('Unexpected import ' + name);
   },
-  navigator: {}, window: { location: { origin: 'http://127.0.0.1:5173' } }, URL, console,
+  navigator: {}, window: { location: { origin: 'http://127.0.0.1:5173' } }, URL, console, Error,
 });
 (async () => {
   let changes = 0;
@@ -112,5 +116,33 @@ vm.runInNewContext(code, {
   assert(focused, 'closing manual-share field must restore focus to Share');
   render(component, props, h);
   assert.equal(nodes(h.tree, x => x.props['aria-label'] === '收起手动复制链接').length, 0);
-  console.log('PASS: reader mutation invalidation and share fallback focus (component handler unit checks; not browser E2E).');
+  assert.equal(one(h, x => x.props.onClick?.name === 'handleFavorite').props['aria-pressed'], true, 'persisted favorite status must render');
+  await one(h, x => x.props.onClick?.name === 'handleAiAnalyze').props.onClick();
+  assert.equal(aiCalls, 0, 'cancelled consent must not send content');
+  consentFailure = new Error('AI 服务已停用，请联系管理员。');
+  await one(h, x => x.props.onClick?.name === 'handleAiAnalyze').props.onClick(); render(component, props, h);
+  assert.equal(aiCalls, 0, 'disabled AI must not send content');
+  assert(nodes(h.tree, x => x.type === 'Alert').some(x => String(x.props.message).includes('AI 服务已停用')), 'show the safe consent failure instead of a generic failure');
+  consentFailure = undefined;
+  consent = { allowExternal: true, configuration: 'fixture-configuration' };
+  await one(h, x => x.props.onClick?.name === 'handleAiAnalyze').props.onClick();
+  assert.equal(aiCalls, 1);
+  await one(h, x => x.type === 'Popconfirm' && x.props.title === '确定删除此附件？').props.onConfirm();
+  assert.deepEqual(attachmentArgs, [7, 8, 3], 'attachment removal must protect the loaded revision');
+  assert.equal(changes, 4, 'attachment changes invalidate catalog visibility');
+  render(component, props, h);
+  assert.equal(nodes(h.tree, x => x.type === 'Markdown' && (!x.props.skipHtml || !x.props.components?.img)).length, 0, 'markdown must not load third-party images');
+  for (const user of [null, { id: 1, role: 'user' }]) {
+    api.innovationAPI.getFavoriteStatus = async () => { throw new Error('offline'); };
+    const checkProps = { ...props, user };
+    const check = render(component, checkProps); await effects(check); render(component, checkProps, check);
+    const favorite = one(check, x => x.props.onClick?.name === 'handleFavorite');
+    assert.equal(favorite.props['aria-describedby'], undefined, 'guest/error favorite control must not reference an absent loading note');
+    if (user) assert.equal(favorite.props.disabled, true);
+    else {
+      const empty = nodes(check.tree, x => x.props.className === 'pr-empty');
+      assert(!JSON.stringify(empty).includes('登录后可手动发起分析'), 'guest copy must not promise AI permission to every signed-in reader');
+    }
+  }
+  console.log('PASS: reader interactions, favorite persistence, consent errors, revision and share focus (handler checks; not browser E2E).');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -10,7 +10,7 @@ const { Header, Content } = Layout;
 
 interface Props {
   user: User | null;
-  onLogout: () => void;
+  onLogout: () => Promise<boolean>;
 }
 
 interface Notification {
@@ -55,10 +55,8 @@ export default function MainLayout({ user, onLogout }: Props) {
     return () => { active = false; };
   }, [user, location.pathname, notificationOpen, notificationRetry]);
 
-  const handleLogout = () => {
-    onLogout();
-    message.success('已退出登录');
-    navigate('/');
+  const handleLogout = async () => {
+    if (await onLogout()) message.success('已退出登录');
   };
 
   const markAllRead = async () => {
@@ -75,7 +73,8 @@ export default function MainLayout({ user, onLogout }: Props) {
   };
 
   const userMenuItems = user ? [
-    { key: 'profile', icon: <UserOutlined />, label: user.display_name, disabled: true },
+    { key: 'account', icon: <UserOutlined />, label: '个人资料与安全' },
+    { key: 'favorites', icon: <FileTextOutlined />, label: '我的收藏' },
     { key: 'my', icon: <FileTextOutlined />, label: '我的投稿' },
     { key: 'submit', icon: <EditOutlined />, label: '录入成果' },
     ...(user.role === 'admin' || user.role === 'reviewer'
@@ -120,7 +119,9 @@ export default function MainLayout({ user, onLogout }: Props) {
               <Dropdown trigger={['click']} menu={{
                 items: userMenuItems,
                 onClick: ({ key }) => {
-                  if (key === 'logout') handleLogout();
+                  if (key === 'logout') return handleLogout();
+                  else if (key === 'account') navigate('/account');
+                  else if (key === 'favorites') navigate('/favorites');
                   else if (key === 'my') navigate('/my');
                   else if (key === 'admin') navigate('/admin');
                   else if (key === 'submit') navigate('/submit');

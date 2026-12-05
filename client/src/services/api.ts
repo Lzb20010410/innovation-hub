@@ -16,7 +16,10 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 || error.response?.status === 403) {
+    const token = localStorage.getItem('token');
+    const headers = error.config?.headers;
+    const authorization = headers?.get?.('Authorization') ?? headers?.Authorization ?? headers?.authorization;
+    if (error.response?.status === 401 && token && authorization === `Bearer ${token}`) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
       if (!window.location.pathname.includes('/login')) {
@@ -32,6 +35,7 @@ export const authAPI = {
   register: (data: any) => api.post('/auth/register', data),
   getPublicConfig: () => api.get('/config/public'),
   getMe: () => api.get('/auth/me'),
+  logout: () => api.post('/auth/logout'),
   updateProfile: (data: any) => api.put('/auth/profile', data),
   changePassword: (data: any) => api.put('/auth/change-password', data),
 };
@@ -50,7 +54,9 @@ export const innovationAPI = {
   like: (id: number) => api.post(`/innovations/${id}/like`),
   getLikeStatus: (id: number) => api.get(`/innovations/${id}/like-status`),
   favorite: (id: number) => api.post(`/innovations/${id}/favorite`),
-  deleteAttachment: (id: number, attId: number) => api.delete(`/innovations/${id}/attachments/${attId}`),
+  getFavoriteStatus: (id: number) => api.get(`/innovations/${id}/favorite-status`),
+  getFavorites: () => api.get('/innovations/favorites'),
+  deleteAttachment: (id: number, attId: number, revision: number) => api.delete(`/innovations/${id}/attachments/${attId}`, { data: { revision } }),
 };
 
 export const uploadAPI = {
@@ -69,9 +75,11 @@ export const adminAPI = {
   getUsers: () => api.get('/admin/users'),
   createUser: (data: any) => api.post('/admin/users', data),
   updateUserRole: (id: number, role: string) => api.put(`/admin/users/${id}/role`, { role }),
+  updateUserStatus: (id: number, is_active: boolean) => api.put(`/admin/users/${id}/status`, { is_active }),
   getInnovations: (params?: any) => api.get('/admin/innovations', { params }),
   exportExcel: (status?: string) => api.get('/admin/export', { params: { status }, responseType: 'blob' }),
-  importExcel: (data: any[]) => api.post('/admin/import', { data }),
+  importExcel: (data: any[], mode: 'preview' | 'confirm') => api.post('/admin/import', { data, [mode]: true }),
+  resetUserPassword: (id: number, password: string) => api.put(`/admin/users/${id}/password`, { password }),
   getNotifications: () => api.get('/admin/notifications'),
   markAllRead: () => api.put('/admin/notifications/read'),
   getCategories: () => api.get('/admin/categories'),
@@ -80,11 +88,25 @@ export const adminAPI = {
   testAIConfig: () => api.post('/admin/ai-config/test'),
 };
 
+export interface AIStatus {
+  enabled: boolean;
+  mode: 'disabled' | 'real' | 'local';
+  endpoint: string | null;
+  model: string;
+  configuration: string | null;
+}
+
+export interface AIConsent {
+  allowExternal: boolean;
+  configuration?: string;
+}
+
 export const aiAPI = {
+  getStatus: () => api.get<AIStatus>('/ai/status'),
   suggest: (data: any) => api.post('/ai/suggest', data),
   improve: (data: any) => api.post('/ai/improve', data),
-  analyze: (id: number) => api.post(`/ai/analyze/${id}`),
-  ask: (question: string) => api.post('/ai/ask', { question }),
+  analyze: (id: number, consent: AIConsent = { allowExternal: false }) => api.post(`/ai/analyze/${id}`, consent),
+  ask: (question: string, consent: AIConsent = { allowExternal: false }) => api.post('/ai/ask', { question, ...consent }),
 };
 
 export default api;

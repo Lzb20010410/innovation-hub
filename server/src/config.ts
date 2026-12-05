@@ -1,4 +1,6 @@
 const DEFAULT_JWT_SECRET = 'innovation-hub-secret';
+const TEMPLATE_PLACEHOLDERS = ['请设置强密码', '请替换为随机字符串'];
+const minPasswordLength = process.env.MIN_PASSWORD_LENGTH ?? '8';
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -35,33 +37,32 @@ export const config = {
     .filter(Boolean),
   seedDemoData: process.env.SEED_DEMO_DATA === 'true' || process.argv.includes('--demo'),
   adminInitialPassword: process.env.ADMIN_INITIAL_PASSWORD || 'admin123',
-  minPasswordLength: parseInt(process.env.MIN_PASSWORD_LENGTH || '8', 10),
+  minPasswordLength: Number(minPasswordLength),
   /** 请求体大小上限（上传 Excel/base64 封面等），默认 10mb */
   bodyLimit: process.env.BODY_LIMIT || '10mb',
 };
 
 export function validateProductionConfig(): void {
+  if (!minPasswordLength || /\D/.test(minPasswordLength)
+    || !Number.isInteger(config.minPasswordLength)
+    || config.minPasswordLength < 8 || config.minPasswordLength > 72) {
+    console.error('MIN_PASSWORD_LENGTH 必须是 8..72 范围内的完整十进制整数');
+    process.exit(1);
+  }
   if (!config.isProduction) return;
 
-  // JWT_SECRET：必须显式设置且至少 32 位
   const jwt = process.env.JWT_SECRET;
-  if (!jwt || jwt === DEFAULT_JWT_SECRET || jwt.length < 32) {
-    console.error('❌ 生产环境必须设置 JWT_SECRET（至少 32 位随机字符串）');
-    console.error('   示例: openssl rand -base64 48');
+  if (!jwt || jwt.trim().length < 32 || jwt.trim() === DEFAULT_JWT_SECRET
+    || TEMPLATE_PLACEHOLDERS.some(value => jwt.includes(value))) {
+    console.error('生产环境必须设置 JWT_SECRET（至少 32 位随机字符串，不可使用默认值或模板占位值）');
     process.exit(1);
   }
 
-  // ADMIN_INITIAL_PASSWORD：必须显式设置且不等于弱密码默认值
   const adminPwd = process.env.ADMIN_INITIAL_PASSWORD;
-  if (!adminPwd || adminPwd === 'admin123') {
-    console.error('❌ 生产环境必须设置 ADMIN_INITIAL_PASSWORD（首次登录管理员用，强密码）');
-    console.error('   首次 seed 后请立即登录修改密码');
-    process.exit(1);
-  }
-
-  // NODE_ENV 过去由环境变量传入；若遗忘 PORT 等使用默认值也给出提示
-  if (adminPwd.length < 8) {
-    console.error('❌ ADMIN_INITIAL_PASSWORD 至少 8 位');
+  if (!adminPwd || !adminPwd.trim() || adminPwd.trim() === 'admin123'
+    || TEMPLATE_PLACEHOLDERS.some(value => adminPwd.includes(value))
+    || adminPwd.length < config.minPasswordLength || Buffer.byteLength(adminPwd, 'utf8') > 72) {
+    console.error('生产环境必须设置 ADMIN_INITIAL_PASSWORD（满足 MIN_PASSWORD_LENGTH 且不超过 72 UTF-8 字节，不可使用默认值或模板占位值）');
     process.exit(1);
   }
 }

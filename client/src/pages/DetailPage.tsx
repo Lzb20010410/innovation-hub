@@ -11,6 +11,7 @@ import ReactMarkdown from 'react-markdown';
 import dayjs from 'dayjs';
 import { isAxiosError } from 'axios';
 import { innovationAPI, commentAPI, aiAPI } from '../services/api';
+import { requestAIConsent } from '../services/aiConsent';
 import { attUrl, formatSize, isImageAtt, isPdfAtt } from '../components/Attachments';
 import type { AttachmentMeta } from '../components/Attachments';
 import type { User } from '../App';
@@ -42,6 +43,16 @@ interface Project {
   comments_count: number;
   ai_suggestion?: string;
   attachments?: AttachmentMeta[];
+  revision: number;
+  source_type?: 'daily' | 'competition';
+  competition_year?: number;
+  competition_name?: string;
+  award?: string;
+  team_members?: string;
+  project_department?: string;
+  implementation_status?: 'idea' | 'pilot' | 'implemented';
+  outcomes?: string;
+  history?: { id: number; action: string; to_status: string; actor_name: string; reason?: string; created_at: string }[];
 }
 
 interface Comment {
@@ -68,6 +79,8 @@ function errorText(error: unknown, fallback: string) {
     if (!error.response) return `${fallback}：网络连接失败或请求超时，请重试。`;
     const reason = error.response.data?.error;
     if (typeof reason === 'string') return `${fallback}：${reason}`;
+  } else if (error instanceof Error && error.message) {
+    return `${fallback}：${error.message}`;
   }
   return fallback;
 }
@@ -101,8 +114,9 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
   const [likeLoading, setLikeLoading] = useState(!!user);
   const [likeError, setLikeError] = useState('');
   const [likeAttempt, setLikeAttempt] = useState(0);
-  // There is no favorite-status endpoint. Null means unknown, not "not saved".
   const [favorited, setFavorited] = useState<boolean | null>(null);
+  const [favoriteError, setFavoriteError] = useState('');
+  const [favoriteAttempt, setFavoriteAttempt] = useState(0);
   const [commentText, setCommentText] = useState('');
   const [aiSuggestion, setAiSuggestion] = useState('');
   const [pending, setPending] = useState<Set<string>>(new Set());
@@ -175,6 +189,18 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
     }).finally(() => { if (!cancelled) setLikeLoading(false); });
     return () => { cancelled = true; };
   }, [projectId, validId, user?.id, likeAttempt]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user || !validId) return;
+    setFavoriteError('');
+    innovationAPI.getFavoriteStatus(projectId).then(res => {
+      if (!cancelled) setFavorited(res.data.favorited);
+    }).catch(error => {
+      if (!cancelled) setFavoriteError(errorText(error, '收藏状态加载失败'));
+    });
+    return () => { cancelled = true; };
+  }, [projectId, validId, user?.id, favoriteAttempt]);
 
   useEffect(() => {
     if (shareUrl) {
@@ -252,7 +278,7 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
     try {
       const apply = await work();
       if (alive.current) apply();
-      if (key === 'like' || key === 'comment' || key.startsWith('comment-')) onProjectChange?.();
+      if (key === 'like' || key === 'comment' || key.startsWith('comment-') || key.startsWith('attachment-')) onProjectChange?.();
     } catch (error) {
       if (alive.current) setActionError(errorText(error, failure));
     } finally {
@@ -302,19 +328,23 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
   });
 
   const handleDeleteAttachment = (attachment: AttachmentMeta) => {
-    if (attachment.id === undefined) return;
+    if (attachment.id === undefined || !detail) return;
     return mutate(`attachment-${attachment.id}`, '附件删除失败', async () => {
-      await innovationAPI.deleteAttachment(projectId, attachment.id!);
+      const res = await innovationAPI.deleteAttachment(projectId, attachment.id!, detail.revision);
       return () => {
-        setDetail(prev => prev && ({ ...prev, attachments: prev.attachments?.filter(item => item.id !== attachment.id) }));
-        setFeedback('附件已删除');
+        setDetail(prev => prev && ({ ...prev, status: res.data.status, revision: res.data.revision, attachments: prev.attachments?.filter(item => item.id !== attachment.id) }));
+        setAiSuggestion('');
+        setDetailAttempt(value => value + 1);
+        setFeedback(res.data.message);
       };
     });
   };
 
   const handleAiAnalyze = () => mutate('ai', 'AI 分析失败', async () => {
-    const res = await aiAPI.analyze(projectId);
-    return () => { setAiSuggestion(res.data.suggestion); setFeedback('AI 分析已更新'); };
+    const consent = await requestAIConsent('此项目的标题、摘要、分类和正文（不含附件与讨论）');
+    if (consent === undefined || !alive.current) return () => {};
+    const res = await aiAPI.analyze(projectId, consent);
+    return () => { setAiSuggestion(res.data.suggestion); setFeedback(res.data.demo ? '已生成本地模板建议，非实时模型分析' : 'AI 分析已更新'); };
   });
 
   const handleShare = async () => {
@@ -345,6 +375,7 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
     <h2 id={`${sectionId(key)}-heading`} className="pr-section-title" tabIndex={-1}>{title}</h2>
   );
   const canDeleteAttachments = !!user && (user.id === detail?.author_id || user.role === 'admin');
+  const canAnalyze = !!user && (user.id === detail?.author_id || ['admin', 'reviewer'].includes(user.role));
 
   const reader = (
     <div className={`project-reader${modal ? '' : ' project-reader-page'}`} lang="zh-CN">
@@ -395,26 +426,37 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
               {detail.summary && <p className="pr-summary">{detail.summary}</p>}
               <dl className="pr-metadata">
                 <div><dt>投稿人</dt><dd>{detail.author_name || '未记录'}</dd></div>
-                <div><dt>所属部门</dt><dd>{detail.author_department || '未填写'}</dd></div>
+                <div><dt>项目部门</dt><dd>{detail.project_department || detail.author_department || '未填写'}</dd></div>
                 <div><dt>创建日期</dt><dd>{dateText(detail.created_at)}</dd></div>
+                <div><dt>成果来源</dt><dd>{detail.source_type === 'competition' ? '创新大赛' : detail.source_type === 'daily' ? '日常创意' : '未记录'}</dd></div>
+                {detail.source_type === 'competition' && <>
+                  <div><dt>比赛年份</dt><dd>{detail.competition_year || '未记录'}</dd></div>
+                  <div><dt>比赛名称</dt><dd>{detail.competition_name || '未记录'}</dd></div>
+                  <div><dt>奖项</dt><dd>{detail.award || '未记录'}</dd></div>
+                </>}
+                <div><dt>团队成员</dt><dd>{detail.team_members || '未记录'}</dd></div>
+                <div><dt>实施阶段</dt><dd>{detail.implementation_status ? { idea: '构想', pilot: '试点', implemented: '已落地' }[detail.implementation_status] : '未记录'}</dd></div>
               </dl>
+              {detail.outcomes && <div className="pr-prose"><h2>实际成效</h2><p style={{ whiteSpace: 'pre-wrap' }}>{detail.outcomes}</p></div>}
+              {canDeleteAttachments && <Button onClick={() => navigate(`/submit/${projectId}`)}>编辑项目</Button>}
               <div className="pr-overview-footer">
                 <div className="pr-tags" aria-label="项目标签">{detail.tags?.split(',').map(tag => tag.trim()).filter(Boolean).map((tag, index) => <Tag key={`${tag}-${index}`}>{tag}</Tag>)}</div>
                 <span className="pr-stats"><EyeOutlined /> {Number(detail.views_count || 0).toLocaleString()} 次浏览</span>
               </div>
               <div className="pr-project-actions" aria-label="项目互动">
                 <Button icon={liked ? <LikeFilled /> : <LikeOutlined />} aria-pressed={liked ?? undefined} onClick={handleLike} loading={pending.has('like') || likeLoading} disabled={!!likeError} className={liked ? 'pr-selected' : ''}>{Number(detail.likes_count || 0)} 点赞</Button>
-                <Button icon={favorited ? <StarFilled /> : <StarOutlined />} aria-pressed={favorited ?? undefined} aria-describedby={favorited === null ? `${uid}-favorite-note` : undefined} className={favorited ? 'pr-selected' : ''} onClick={handleFavorite} loading={pending.has('favorite')}>{favorited ? '取消收藏' : '收藏'}</Button>
+                <Button icon={favorited ? <StarFilled /> : <StarOutlined />} aria-pressed={favorited ?? undefined} aria-describedby={user && favorited === null && !favoriteError ? `${uid}-favorite-note` : undefined} className={favorited ? 'pr-selected' : ''} onClick={handleFavorite} disabled={!!user && (favorited === null || !!favoriteError)} loading={pending.has('favorite')}>{favorited ? '取消收藏' : '收藏'}</Button>
                 <Button icon={<MessageOutlined />} onClick={() => goToChapter('comments')}>{Number(detail.comments_count || 0)} 条讨论</Button>
                 <Button icon={<RobotOutlined />} onClick={() => goToChapter('ai')}>AI 分析</Button>
               </div>
-              {favorited === null && <p className="pr-note" id={`${uid}-favorite-note`}>收藏状态暂不可读取，点击将切换收藏并显示结果。</p>}
+              {user && favorited === null && !favoriteError && <p className="pr-note" id={`${uid}-favorite-note`}>正在加载收藏状态…</p>}
+              {favoriteError && <Alert type="error" showIcon message={favoriteError} action={<Button size="small" onClick={() => setFavoriteAttempt(value => value + 1)}>重试</Button>} />}
               {likeError && <Alert type="error" showIcon message={likeError} action={<Button size="small" onClick={() => setLikeAttempt(value => value + 1)}>重试</Button>} />}
             </header>
 
             {detail.content && <section className="pr-section" {...sectionProps('content')}>
               {heading('content', '项目正文')}
-              <div className="pr-prose"><ReactMarkdown>{detail.content}</ReactMarkdown></div>
+              <div className="pr-prose"><ReactMarkdown skipHtml components={{ img: () => null }}>{detail.content}</ReactMarkdown></div>
             </section>}
 
             {attachments.length > 0 && <section className="pr-section" {...sectionProps('materials')}>
@@ -428,7 +470,7 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
                     <div className="pr-material-actions">
                       {isPdfAtt(attachment) && <Button type="text" icon={<EyeOutlined />} href={attUrl(attachment)} target="_blank" rel="noopener noreferrer" aria-label={`在新标签页预览：${attachment.original_name}`}>预览</Button>}
                       <Button type="text" icon={<DownloadOutlined />} href={attUrl(attachment)} download={attachment.original_name} aria-label={`下载：${attachment.original_name}`}>下载</Button>
-                      {canDeleteAttachments && attachment.id !== undefined && <Popconfirm title="确定删除此附件？" description={attachment.original_name} okText="删除" cancelText="取消" disabled={pending.has(`attachment-${attachment.id}`)} onConfirm={() => handleDeleteAttachment(attachment)}>
+                      {canDeleteAttachments && attachment.id !== undefined && <Popconfirm title="确定删除此附件？" description={`${attachment.original_name}。已入库项目删除附件后将退出公开目录并重新审核。`} okText="删除" cancelText="取消" disabled={pending.has(`attachment-${attachment.id}`)} onConfirm={() => handleDeleteAttachment(attachment)}>
                         <Button type="text" danger icon={<DeleteOutlined />} aria-label={`删除附件：${attachment.original_name}`} loading={pending.has(`attachment-${attachment.id}`)}>删除</Button>
                       </Popconfirm>}
                     </div>
@@ -439,9 +481,9 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
 
             <section className="pr-section" {...sectionProps('ai')}>
               {heading('ai', 'AI 分析')}
-              <div className="pr-section-tools"><p className="pr-note">仅供参考，不替代专业判断。仅在点击后请求分析。</p><Button icon={<RobotOutlined />} onClick={handleAiAnalyze} loading={pending.has('ai')}>{aiSuggestion ? '重新分析' : '开始分析'}</Button></div>
+              <div className="pr-section-tools"><p className="pr-note">仅供参考，不替代专业判断。由作者、评审或管理员主动生成；外发前需确认。</p>{canAnalyze && <Button icon={<RobotOutlined />} onClick={handleAiAnalyze} loading={pending.has('ai')}>{aiSuggestion ? '重新分析' : '开始分析'}</Button>}</div>
               {pending.has('ai') && <p className="pr-note" role="status">正在分析，请稍候…</p>}
-              {aiSuggestion ? <div className="pr-prose pr-ai-report"><ReactMarkdown>{aiSuggestion}</ReactMarkdown></div> : <p className="pr-empty">尚无 AI 分析报告。{!user && '登录后可手动发起分析。'}</p>}
+              {aiSuggestion ? <div className="pr-prose pr-ai-report"><ReactMarkdown skipHtml components={{ img: () => null }}>{aiSuggestion}</ReactMarkdown></div> : <p className="pr-empty">尚无 AI 分析报告。{!canAnalyze && '可由项目作者、评审或管理员生成。'}</p>}
             </section>
 
             <section className="pr-section" {...sectionProps('comments')}>
@@ -468,13 +510,13 @@ function ProjectReader({ id, user, modal = false, onClose, onProjectChange }: Pr
 
             {detail.status && <section className="pr-section" {...sectionProps('review')}>
               {heading('review', '审核记录')}
-              <ol className="pr-review">
+              {detail.history?.length ? <ol className="pr-review">{detail.history.map(event => <li key={event.id} className={`pr-review-${event.to_status}`}><span className="pr-review-dot" /><div><strong>{({ created: '创建草稿', saved: '保存草稿', submitted: '提交审核', approve: '审核通过', reject: '驳回修改', imported: '导入待审', attachment_removed: '移除附件', admin_publish: '管理员直接入库' } as Record<string, string>)[event.action] || event.action} · {statusText[event.to_status]}</strong><p>{event.actor_name} · {dateText(event.created_at, true)}</p>{event.reason && <p className="pr-reject-reason">{event.reason}</p>}</div></li>)}</ol> : <ol className="pr-review">
                 <li><span className="pr-review-dot" /><div><strong>{detail.status === 'draft' ? '草稿已创建' : '项目已创建'}</strong><p>{dateText(detail.created_at, true)}</p></div></li>
                 <li className={`pr-review-${detail.status}`}><span className="pr-review-dot" /><div><strong>{statusText[detail.status] || detail.status}</strong>
-                  <p>{detail.status === 'draft' ? '尚未提交审核' : detail.status === 'pending' ? '等待审核，尚未入库' : (detail.status === 'approved' || detail.status === 'rejected') ? (detail.reviewed_at ? dateText(detail.reviewed_at, true) : '审核时间未记录') : '当前项目状态'}</p>
+                  <p>{detail.status === 'draft' ? '尚未提交审核' : detail.status === 'pending' ? '等待审核，尚未入库' : (detail.status === 'approved' || detail.status === 'rejected') ? (detail.reviewed_at ? dateText(detail.reviewed_at, true) : detail.status === 'approved' ? '直接入库，无需审核' : '审核时间未记录') : '当前项目状态'}</p>
                   {detail.status === 'rejected' && detail.reject_reason && <p className="pr-reject-reason">驳回原因：{detail.reject_reason}</p>}
                 </div></li>
-              </ol>
+              </ol>}
             </section>}
             <footer className="pr-article-footer"><span>已读至项目末尾</span><Button type="text" onClick={() => goToChapter('overview')}>返回概览 ↑</Button></footer>
           </article>}

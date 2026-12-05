@@ -14,8 +14,11 @@
     "seed:demo": "cd server && npm run seed:demo",
     "deploy": "bash scripts/deploy.sh",
     "setup": "bash scripts/setup.sh",
-    "backup:db": "bash scripts/backup-db.sh",
-    "restore:db": "bash scripts/restore-db.sh"
+    "backup:db": "node scripts/data-maintenance.cjs backup",
+    "restore:db": "node scripts/data-maintenance.cjs restore",
+    "verify:backup": "node scripts/data-maintenance.cjs verify",
+    "test": "node scripts/run-checks.cjs",
+    "preview:isolated": "node scripts/preview-fixture.cjs"
   },
   "private": true
 }

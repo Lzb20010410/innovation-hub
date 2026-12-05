@@ -1,4 +1,4 @@
-import { Alert, Button, Input, Pagination, Empty, Spin, Select } from 'antd';
+import { Alert, Button, Input, InputNumber, Pagination, Empty, Spin, Select, Space } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
 import { useState, useEffect, useRef } from 'react';
@@ -28,24 +28,33 @@ interface QueryChanges {
   category?: string;
   sort?: string;
   page?: number;
+  source_type?: string;
+  competition_year?: number | '';
+  implementation_status?: string;
 }
 
 export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const search = searchParams.get('search')?.trim() || '';
+  const search = searchParams.get('search')?.trim().slice(0, 200) || '';
   const requestedCategory = searchParams.get('category') || '全部';
   const category = categories.includes(requestedCategory) ? requestedCategory : '全部';
   const requestedSort = searchParams.get('sort') || 'latest';
   const sort = sortOptions.some(option => option.value === requestedSort) ? requestedSort : 'latest';
   const requestedPage = Number(searchParams.get('page') || 1);
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= Math.floor(Number.MAX_SAFE_INTEGER / pageSize) ? requestedPage : 1;
-  const queryKey = JSON.stringify([search, category, sort, page]);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 1000000 ? requestedPage : 1;
+  const requestedSource = searchParams.get('source_type') || '';
+  const source = ['daily', 'competition'].includes(requestedSource) ? requestedSource : '';
+  const requestedStage = searchParams.get('implementation_status') || '';
+  const stage = ['idea', 'pilot', 'implemented'].includes(requestedStage) ? requestedStage : '';
+  const requestedYear = Number(searchParams.get('competition_year'));
+  const year = Number.isInteger(requestedYear) && requestedYear >= 1900 && requestedYear <= new Date().getFullYear() + 1 ? requestedYear : undefined;
+  const queryKey = JSON.stringify([search, category, sort, page, source, year, stage]);
   const [draftSearch, setDraftSearch] = useState(search);
   const [attempt, setAttempt] = useState(0);
   const [results, setResults] = useState<Results>({ key: '', status: 'loading', items: [], total: 0 });
   const resultsHeading = useRef<HTMLDivElement>(null);
   const loading = results.key !== queryKey || results.status === 'loading';
-  const hasFilters = Boolean(search || category !== '全部' || sort !== 'latest' || page !== 1 || draftSearch);
+  const hasFilters = Boolean(search || category !== '全部' || sort !== 'latest' || page !== 1 || draftSearch || source || year || stage);
 
   useEffect(() => { setDraftSearch(search); }, [search]);
 
@@ -60,6 +69,9 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
       sort,
       ...(search ? { search } : {}),
       ...(category !== '全部' ? { category } : {}),
+      ...(source ? { source_type: source } : {}),
+      ...(year ? { competition_year: year } : {}),
+      ...(stage ? { implementation_status: stage } : {}),
     })
       .then(res => {
         if (!active) return;
@@ -81,7 +93,7 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
         if (active) setResults({ key: queryKey, status: 'error', items: [], total: 0 });
       });
     return () => { active = false; };
-  }, [search, category, sort, page, queryKey, attempt, refreshKey, setSearchParams]);
+  }, [search, category, sort, page, source, year, stage, queryKey, attempt, refreshKey, setSearchParams]);
 
   const commitQuery = (changes: QueryChanges) => {
     setSearchParams(previous => {
@@ -99,7 +111,7 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
 
   const resetFilters = () => {
     setDraftSearch('');
-    commitQuery({ search: '', category: '全部', sort: 'latest', page: 1 });
+    commitQuery({ search: '', category: '全部', sort: 'latest', page: 1, source_type: '', competition_year: '', implementation_status: '' });
   };
 
   return (
@@ -116,7 +128,7 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
         <div className="collection-filter-toolbar">
           <form className="collection-search" role="search" onSubmit={event => {
             event.preventDefault();
-            const value = draftSearch.trim();
+            const value = draftSearch.trim().slice(0, 200);
             setDraftSearch(value);
             commitQuery({ search: value, page: 1 });
           }}>
@@ -126,6 +138,7 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
               placeholder="搜索项目标题、摘要或关键词"
               prefix={<SearchOutlined aria-hidden="true" />}
               value={draftSearch}
+              maxLength={200}
               onChange={event => {
                 const value = event.target.value;
                 setDraftSearch(value);
@@ -147,6 +160,11 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
             />
           </div>
         </div>
+        <Space wrap className="collection-archive-filters">
+          <Space><label htmlFor="collection-source">成果来源</label><Select id="collection-source" aria-label="成果来源" value={source} onChange={value => commitQuery({ source_type: value, page: 1 })} options={[{ value: '', label: '全部来源' }, { value: 'daily', label: '日常创新' }, { value: 'competition', label: '比赛成果' }]} /></Space>
+          <Space><label htmlFor="collection-year">比赛年份</label><InputNumber id="collection-year" aria-label="比赛年份" placeholder="不限年份" value={year ?? null} min={1900} max={new Date().getFullYear() + 1} precision={0} onChange={value => { if (value === null || (Number.isInteger(value) && value >= 1900 && value <= new Date().getFullYear() + 1)) commitQuery({ competition_year: value ?? '', page: 1 }); }} /></Space>
+          <Space><label htmlFor="collection-stage">实施阶段</label><Select id="collection-stage" aria-label="实施阶段" value={stage} onChange={value => commitQuery({ implementation_status: value, page: 1 })} options={[{ value: '', label: '全部阶段' }, { value: 'idea', label: '构想' }, { value: 'pilot', label: '试点' }, { value: 'implemented', label: '已实施' }]} /></Space>
+        </Space>
         <div className="collection-filter-bottom">
           <div className="collection-categories" role="group" aria-label="项目分类">
             {categories.map(item => (
@@ -186,7 +204,7 @@ export default function ExplorePage({ refreshKey = 0 }: { refreshKey?: number })
           </div>
         ) : results.items.length === 0 ? (
           <div className="collection-boundary collection-boundary--results">
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search || category !== '全部' ? '没有找到匹配的项目，试试其他关键词或分类。' : '暂无已公开的项目'}>
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search || category !== '全部' || source || year || stage ? '没有找到匹配的项目，试试其他关键词或分类。' : '暂无已公开的项目'}>
               {hasFilters && <Button onClick={resetFilters}>浏览全部项目</Button>}
             </Empty>
           </div>

@@ -2,7 +2,9 @@
 
 ## 适用范围
 
-当前版本可用于**非敏感数据、少量可信参与者、单实例的受控试用**，尚不适合正式归档公司资料或无访问限制地开放公网。权限、附件归属、审核闭环和数据可靠性问题详见根目录 README。
+当前版本可用于**非敏感数据、少量可信参与者、单实例的受控试用**。权限、附件归属、审核闭环、事务和完整备份恢复工具已实现；真实浏览器与服务器验收仍未完成，不能据此直接开放无访问限制的公网入口。
+
+**已通过项目及其附件允许匿名读取。** 关闭注册不能阻止访客阅读已公开成果；存放公司资料前必须部署经过批准的网络访问控制、VPN 或身份网关。
 
 以下是操作说明，不表示已在你的云服务器部署或测试。服务器操作系统、域名和登录方式尚未确认；服务器章节仅适用于已经准备好 Node.js 和 Git 的 Linux 主机。不要把这些命令用于未知环境，不会要求你开放防火墙或修改已有站点。
 
@@ -32,10 +34,10 @@ if (-not (Test-Path ".\server\.env")) {
 notepad ".\server\.env"
 ```
 
-在编辑器中确认下列配置（修改已有行，不要重复追加）：
+以下仅为本机 HTTP / SSH 隧道试用配置（修改已有行，不要重复追加）。使用已构建文件，但运行模式设为 development，使受保护附件的会话 Cookie 能在本机 HTTP 下工作；不得用此模式直接提供内网或公网远程 HTTP 访问。正式入口必须 HTTPS 并切换为 production。
 
 ```dotenv
-NODE_ENV=production
+NODE_ENV=development
 HOST=127.0.0.1
 PORT=3001
 ALLOW_REGISTRATION=false
@@ -84,7 +86,7 @@ if (-not (Test-Path ".\server\data\innovation.db")) {
 
 ```powershell
 Set-Location ".\server"
-$env:NODE_ENV = "production"
+$env:NODE_ENV = "development"
 $env:HOST = "127.0.0.1"
 npm start
 ```
@@ -101,7 +103,9 @@ Invoke-RestMethod "http://127.0.0.1:3001/api/health"
 
 预期服务正常返回健康检查 JSON，首页可打开。新数据库只有管理员、没有项目，空列表是正常状态。管理员可在后台创建试用账号，再使用虚构内容投稿、审核。
 
-`NODE_ENV=production` 只是运行模式，不代表产品通过生产验收。只监听本机时，同事不能直接通过你的电脑 IP 访问，这是当前试用方案的访问边界。
+健康检查成功应为 `{"status":"ok","database":"connected"}`，不代表全部功能验收通过。只监听本机时，同事不能直接通过你的电脑 IP 访问。正式运行应设置 `NODE_ENV=production` 并使用 HTTPS；不要为解决附件 Cookie 问题而关闭 Secure 或把 development 服务暴露公网。
+
+若只想查看界面，可在根目录运行 `npm run preview:isolated`，访问终端显示的地址，使用终端显示的合成账号；它不使用现有数据，不能作为持久部署。
 
 ### 5. 需要开发热更新时
 
@@ -178,7 +182,7 @@ fi
 
 ```bash
 cd "$HOME/innovation-hub-trial/server"
-NODE_ENV=production HOST=127.0.0.1 npm start
+NODE_ENV=development HOST=127.0.0.1 npm start
 ```
 
 这是前台试运行：保持 SSH 会话打开，`Ctrl+C` 停止。断开会话后不保证继续运行；此步骤不安装进程守护或开机启动服务。先完成试用验收，后续再按确认的服务器环境设置单实例守护。
@@ -203,43 +207,79 @@ ssh -N -o ExitOnForwardFailure=yes -p $sshPort -L 127.0.0.1:13001:127.0.0.1:3001
 
 保持隧道终端打开，访问 **http://127.0.0.1:13001/**。HTTP 流量通过加密 SSH 隧道传输，应用端口不向公网开放。13001 被占用时改用另一个本机端口，并对应修改访问地址。
 
-同事必须各自有管理员批准的 SSH 隧道/VPN访问方式；不要共享你的 SSH 私钥。这不是“任何同事只拿一个公网链接即可访问”的方案。若要实现后一种体验，应先修复上线阻断项，再配置 HTTPS 和受控入口，不能只加域名便认定安全。
+同事必须各自有管理员批准的 SSH 隧道访问方式；不要共享你的 SSH 私钥。这不是“任何同事只拿一个公网链接即可访问”的方案。若需只发一个地址，应先确认实际服务器环境，配置 HTTPS 与 VPN/身份网关等受控入口，再完成多角色验收。不要单纯开放 3001 端口。
 
-## 三、备份、更新与恢复原则
+隧道示例仍使用隔离试用模式，传输保护依赖 SSH；正式运行切换 production，其附件 Cookie 带 Secure，浏览器入口必须 HTTPS。当前没有设置反向代理信任规则，多个代理访客可能共享 IP 限流，正式反代时需按实际可信跳数配置，不能无条件信任任意转发头。
 
-sql.js 当前会从内存整库覆写文件，因此：
+## 三、备份、更新与恢复
 
-1. seed、备份、恢复和版本切换前先正常停服，确保没有第二个后端实例。
-2. 备份**整个 `server/data`**，包含数据库和 `uploads`；只复制数据库会丢附件。
-3. 另行安全保管环境配置和版本号；数据库可能含 AI 密钥，备份也必须限制访问。
-4. 不使用多实例、集群、蓝绿并行或“零停机 reload”同时访问同一数据库。
-5. 不在服务运行时执行 seed，不把 seed 当升级步骤；备份不等于已验证可恢复。
+### 数据目录与单写锁
 
-Windows 停服后，在项目根目录备份：
+默认目录为 `server/data`，也可在 `server/.env` 指定 `DATA_DIR` 的绝对路径。数据库 `innovation.db` 与 `uploads` 必须放在同一数据目录，不能遗漏附件；以下命令中的源目录要替换为实际 DATA_DIR。
+
+sql.js 仍整库驻内存；同步事务和临时文件替换增强了异常恢复，但不等于支持多实例或断电无损。应用、seed、备份和恢复使用 `.writer.lock` 排他锁：
+
+- 维护前正常停服；禁止集群、共享网络盘、多实例、蓝绿并行或零停机 reload 共用目录。
+- 遇到“数据目录已锁定”先查运行进程，不能反复重试或自动删锁。
+- 异常退出可能遗留锁；只有核实锁内主机/PID对应进程已经退出、没有其他写入者，并做好原目录副本后，才能由管理员处理。PID 可被复用，不能仅凭进程名判断。
+- 工具不读取 `.env`，需要显式传入路径；先运行 `npm --prefix server run build`，避免使用旧构建。
+
+### 完整备份
+
+Windows 停服后，在项目根目录逐条执行，每条成功后再继续：
 
 ```powershell
+New-Item -ItemType Directory -Force -Path ".\backups" | Out-Null
 $backup = Join-Path ".\backups" ("trial-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
-New-Item -ItemType Directory -Path $backup -ErrorAction Stop
-Copy-Item ".\server\data" (Join-Path $backup "data") -Recurse -ErrorAction Stop
-git rev-parse HEAD | Set-Content (Join-Path $backup "revision.txt")
+npm run backup:db -- ".\server\data" $backup
+npm run verify:backup -- $backup
+git rev-parse HEAD | Set-Content ($backup + ".revision.txt")
 ```
 
-Linux 停服后，在项目根目录备份：
+Linux 停服后，在项目根目录执行：
 
 ```bash
 umask 077
 mkdir -p backups
-backup="backups/trial-$(date +%Y%m%d-%H%M%S).tar.gz"
-tar -czf "$backup" server/data
-tar -tzf "$backup"
-git rev-parse HEAD
+backup="backups/trial-$(date +%Y%m%d-%H%M%S)"
+npm run backup:db -- server/data "$backup"
+npm run verify:backup -- "$backup"
+git rev-parse HEAD > "$backup.revision.txt"
 ```
 
-另存一份到受控的独立存储位置；同盘备份不能抵御磁盘故障。备份包应同时存在数据库与已有附件。不要直接在唯一数据副本上演练恢复，应恢复到隔离副本并核对项目、账号和附件。
+父目录须存在，目标备份目录必须不存在，由工具创建。工具检查数据库完整性、外键、附件引用，并备份数据库、全部平面附件与 SHA256 清单 `manifest.json`；缺附件或校验失败不会报成功，不复制运行锁。
 
-更新前查看 `git status --short`，有修改则先处理，不强制覆盖。停服备份后运行 `git pull --ff-only`，再安装锁定依赖并 `npm run build`；全部成功后单实例启动。若更新失败，保持原数据和备份，不运行演示初始化或强制 reset。
+另行保管环境配置、对应源码版本和未提交改动；版本号本身无法恢复未提交代码。数据库可能含 AI 密钥，备份不加密，应限制权限并另存到受控独立存储。校验值检测损坏，不证明来源可信，仅恢复自己保管的可信备份。
 
-仓库既有 `backup-db.sh` 只保存数据库，`restore-db.sh` 会覆盖数据库，不能当作上述完整备份恢复流程的替代品。Docker/PM2/Nginx 示例也尚未按本次部署环境实测，不建议在当前阶段直接执行一键发布脚本。
+### 恢复到新目录
+
+继续使用上面的 `$backup` 变量，确保目标目录从未存在。Windows：
+
+```powershell
+$restored = Join-Path ".\backups" ("restored-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+npm run restore:db -- $backup $restored
+Resolve-Path $restored
+```
+
+Linux：
+
+```bash
+restored="backups/restored-$(date +%Y%m%d-%H%M%S)"
+npm run restore:db -- "$backup" "$restored"
+realpath "$restored"
+```
+
+工具恢复数据库和附件到新目录并校验，不覆盖原目录，也不自动切换应用。先保持服务停止，在隔离副本核对账号、项目、审核历史与附件，再把 `DATA_DIR` 改为验收通过的新目录绝对路径。
+
+**重新开放前必须生成并更换 JWT_SECRET**：旧备份包含历史令牌版本，沿用旧 JWT 密钥可能使已撤销会话重新有效。恢复也会还原旧账号状态与 AI 配置，应复核停用账号、权限和外发开关，必要时重新停用/改密；不要把备份恢复当作回滚账号安全状态的捷径。
+
+保留原数据和备份，确认新实例、附件与登录均正常后再制定清理策略，不提供覆盖唯一副本的恢复命令。数据库可读与校验通过不等于业务恢复已验收。
+
+### 更新
+
+检查 `git status --short`，先保留/处理本地修改；停服备份后再 `git pull --ff-only`、锁文件安装依赖、`npm test`、`npm run build`，全部成功后单实例启动。已有数据通过增量迁移补字段，不把 seed 当升级步骤。失败时保持原数据和备份，不运行演示初始化或强制 reset；旧版本不保证能直接读取升级后的库。
+
+`backup-db.sh` / `restore-db.sh` 现在只是新工具的 Bash 入口，也要求显式源/目标路径，不支持覆盖旧库或自动选择“最新”备份。Docker/PM2/Nginx 示例尚未按实际环境验收，不建议直接执行一键发布脚本。
 
 ## 四、验收与正式使用门槛
 
@@ -253,6 +293,10 @@ git rev-parse HEAD
 - AI 关闭、无密钥、真实调用失败时的标识与行为正确；真实服务测试需要另行授权。
 - 在隔离副本完成数据和附件的备份恢复。
 
-其中权限拒绝、重提再审等是当前已知尚未完善的项目，不能勾选为通过。本轮构建和局部检查通过，但缺少可见浏览器下的真实点击/截图验收，构建也仍有包体积警告。
+权限拒绝、重提再审、事务故障、恢复完整性等已有隔离自动化回归，但不能把这些结果勾选为真实 UI 验收。当前可见浏览器视口不可用，缺少实际点击/截图、手机和完整多角色浏览器验收，构建仍有包体积警告。
 
-正式使用前需要完成 README 中的阻断项、真实多角色端到端验收、备份恢复演练，以及部署环境下的 HTTPS、受控访问、日志/监控与单实例守护配置。**已有云服务器可以减少新增基础设施费用，但不能替代这些产品完善工作。**
+本机可执行 `npm test` 复现服务端 HTTP/事务/维护与前端组件事件处理检查，再执行 `npm run build`。所有真实 AI 调用都需额外确认；测试中的模型响应来自本机假服务，不代表提供商连接已验证。
+
+正式使用前还需完成：桌面和移动端多角色验收、部署机备份恢复演练、依赖安全复核与附件扫描策略、HTTPS/受控访问、日志监控、单实例守护和实际容量测试。管理员应准备至少一个独立评审账号，不能自审自己的投稿或批量导入。
+
+**已有云服务器可以减少新增基础设施费用，但不能替代上述验收。** 本轮仅修改本地源码与说明，未部署云服务器；在确认并同步本轮版本前，远端 clone 也不会自动包含这些改动。

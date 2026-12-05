@@ -481,6 +481,17 @@
   font-size: 13px;
 }
 
+.collection-archive-filters {
+  margin-top: 20px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.collection-archive-filters .ant-select,
+.collection-archive-filters .ant-input-number {
+  min-width: 120px;
+}
+
 .collection-filter-bottom {
   display: flex;
   align-items: flex-start;

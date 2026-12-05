@@ -2,8 +2,9 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import bcrypt from 'bcryptjs';
-import { config } from './config';
+import { config, validateProductionConfig } from './config';
 import { initDatabase, run, queryOne } from './models/database';
+import { validatePassword } from './utils/password';
 
 /** 生成相对当前时间的本地时间字符串（YYYY-MM-DD HH:MM:SS），用于铺开演示数据时间 */
 function daysAgo(n: number, hour = 10, minute = 0): string {
@@ -15,6 +16,10 @@ function daysAgo(n: number, hour = 10, minute = 0): string {
 }
 
 async function seed() {
+  validateProductionConfig();
+  if (!config.adminInitialPassword.trim() || ['admin123', '请设置强密码', '请替换为随机字符串'].includes(config.adminInitialPassword.trim()) || validatePassword(config.adminInitialPassword)) {
+    throw new Error('请配置符合密码策略的 ADMIN_INITIAL_PASSWORD，不可使用默认值或模板占位值');
+  }
   console.log('🌱 开始初始化数据...');
   await initDatabase();
 

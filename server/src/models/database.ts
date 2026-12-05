@@ -1,16 +1,23 @@
-import initSqlJs from 'sql.js';
+import initSqlJs, { SqlJsStatic } from 'sql.js';
 type SqlJsDatabase = any;
 import path from 'path';
 import fs from 'fs';
+import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
+import { types } from 'util';
+import { acquireDataLock } from '../utils/dataLock';
 
-const dataDir = path.join(__dirname, '../../data');
-const dbPath = path.join(dataDir, 'innovation.db');
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '../../data'));
+const dbPath = path.join(DATA_DIR, 'innovation.db');
 
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
-
+// sql.js keeps a private in-memory copy: this module requires a single writer process.
 let db: SqlJsDatabase;
+let SQL: SqlJsStatic;
+let initializing: Promise<SqlJsDatabase> | undefined;
+let persistedData: Uint8Array | undefined;
+let releaseDataLock: (() => void) | undefined;
+let inTransaction = false;
+const transactionContext = new AsyncLocalStorage<{ active: boolean }>();
 
 const initSQL = `
   CREATE TABLE IF NOT EXISTS users (
@@ -21,6 +28,8 @@ const initSQL = `
     email TEXT,
     avatar TEXT,
     role TEXT DEFAULT 'user',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    token_version INTEGER NOT NULL DEFAULT 0,
     department TEXT,
     created_at DATETIME DEFAULT (datetime('now','localtime'))
   );
@@ -108,6 +117,26 @@ const initSQL = `
     created_at DATETIME DEFAULT (datetime('now','localtime')),
     FOREIGN KEY (innovation_id) REFERENCES innovations(id)
   );
+
+  CREATE TABLE IF NOT EXISTS project_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    innovation_id INTEGER NOT NULL REFERENCES innovations(id),
+    actor_id INTEGER NOT NULL REFERENCES users(id),
+    action TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT NOT NULL,
+    reason TEXT,
+    created_at DATETIME DEFAULT (datetime('now','localtime'))
+  );
+
+  CREATE TABLE IF NOT EXISTS uploaded_files (
+    stored_name TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at DATETIME DEFAULT (datetime('now','localtime'))
+  );
 `;
 
 const defaultCategories = `
@@ -129,28 +158,104 @@ const defaultCategories = `
     ('其他', '其他类型创新', 'AppstoreOutlined', 8);
 `;
 
-export function saveDb() {
-  if (db) {
-    const data = db.export();
-    const buffer = Buffer.from(data);
-    fs.writeFileSync(dbPath, buffer);
+function assertSynchronousContext(): void {
+  if (transactionContext.getStore()?.active === false) {
+    throw new Error('Database work must remain inside its synchronous transaction callback');
   }
 }
 
+function requireDatabase(): SqlJsDatabase {
+  assertSynchronousContext();
+  if (!db) throw new Error('Database is closed or has not been initialized');
+  return db;
+}
+
+function enableForeignKeys(connection: SqlJsDatabase): void {
+  connection.run('PRAGMA foreign_keys = ON;');
+  if (connection.exec('PRAGMA foreign_keys;')[0]?.values[0]?.[0] !== 1) {
+    throw new Error('Could not enable database foreign key enforcement');
+  }
+}
+
+function exportDatabase(): Uint8Array {
+  try {
+    return db.export();
+  } finally {
+    // sql.js export closes/reopens SQLite, resetting connection-level PRAGMAs.
+    enableForeignKeys(db);
+  }
+}
+
+function restoreDatabase(data: Uint8Array): void {
+  const restored = new SQL.Database(data);
+  try {
+    enableForeignKeys(restored);
+  } catch (error) {
+    restored.close();
+    throw error;
+  }
+  db.close();
+  db = restored;
+}
+
+function persistDatabase(data: Uint8Array): void {
+  const temporaryPath = path.join(DATA_DIR, `.innovation.db.${process.pid}.${randomUUID()}.tmp`);
+  let descriptor: number | undefined;
+  let ownsTemporary = false;
+  try {
+    descriptor = fs.openSync(temporaryPath, 'wx');
+    ownsTemporary = true;
+    fs.writeFileSync(descriptor, data);
+    fs.fsyncSync(descriptor);
+    fs.closeSync(descriptor);
+    descriptor = undefined;
+    // Never unlink the destination first: a failed rename must leave it untouched.
+    fs.renameSync(temporaryPath, dbPath);
+    ownsTemporary = false;
+  } finally {
+    if (descriptor !== undefined) {
+      try { fs.closeSync(descriptor); } catch { /* Preserve the original persistence error. */ }
+    }
+    if (ownsTemporary) {
+      try { fs.unlinkSync(temporaryPath); } catch { /* Never remove another writer's files. */ }
+    }
+  }
+}
+
+export function saveDb() {
+  assertSynchronousContext();
+  if (inTransaction) throw new Error('Cannot save manually inside a transaction');
+  if (!db) return;
+  try {
+    const data = exportDatabase();
+    persistDatabase(data);
+    persistedData = data;
+  } catch (error) {
+    if (persistedData) restoreDatabase(persistedData);
+    throw error;
+  }
+}
+
+// Raw connection access is for maintenance; application writes belong in run/transaction.
+// A rollback may replace the connection, so callers must not retain it across operations.
 export function getDb(): SqlJsDatabase {
+  assertSynchronousContext();
   return db;
 }
 
 // Helper: run a query and return all rows as objects
 export function queryAll(sql: string, params: any[] = []): any[] {
-  const stmt = db.prepare(sql);
-  if (params.length > 0) stmt.bind(params);
-  const results: any[] = [];
-  while (stmt.step()) {
-    results.push(stmt.getAsObject());
+  const stmt = requireDatabase().prepare(sql);
+  try {
+    if (params.length > 0) stmt.bind(params);
+    const results: any[] = [];
+    while (stmt.step()) {
+      results.push(stmt.getAsObject());
+    }
+    return results;
+  } finally {
+    stmt.free();
   }
-  stmt.free();
-  return results;
 }
 
 // Helper: run a query and return the first row
@@ -159,31 +264,110 @@ export function queryOne(sql: string, params: any[] = []): any | null {
   return rows.length > 0 ? rows[0] : null;
 }
 
+// Synchronous only. Nested transactions are rejected before invoking their callback.
+// SQLite handles logical atomicity; the snapshot also undoes a failed durable save.
+export function transaction<T>(work: () => T): T {
+  requireDatabase();
+  if (inTransaction) throw new Error('Nested transactions are not supported');
+  if (typeof work !== 'function' || types.isAsyncFunction(work)) {
+    throw new TypeError('Transaction callbacks must be synchronous, not async');
+  }
+  const before = exportDatabase();
+  const context = { active: true };
+  inTransaction = true;
+  try {
+    db.run('BEGIN TRANSACTION;');
+    const result = transactionContext.run(context, work);
+    context.active = false;
+    if (result != null && typeof (result as any).then === 'function') {
+      // Reject returned promises too, including non-async functions that schedule work.
+      // Their deferred database calls inherit the closed context and cannot mutate state.
+      if (types.isPromise(result)) result.catch(() => {});
+      throw new TypeError('Transaction callbacks must be synchronous, not return a promise');
+    }
+    db.run('COMMIT;');
+    const data = exportDatabase();
+    persistDatabase(data);
+    persistedData = data;
+    return result;
+  } catch (error) {
+    restoreDatabase(before);
+    throw error;
+  } finally {
+    context.active = false;
+    inTransaction = false;
+  }
+}
+
 // Helper: run a statement (INSERT/UPDATE/DELETE)
 export function run(sql: string, params: any[] = []): { lastId: number; changes: number } {
-  db.run(sql, params);
-  const lastId = (db.exec("SELECT last_insert_rowid() as id")[0]?.values[0]?.[0] as number) || 0;
-  const changes = db.getRowsModified();
-  saveDb();
-  return { lastId, changes };
+  requireDatabase();
+  const execute = () => {
+    db.run(sql, params);
+    const lastId = (db.exec('SELECT last_insert_rowid() as id')[0]?.values[0]?.[0] as number) || 0;
+    const changes = db.getRowsModified();
+    return { lastId, changes };
+  };
+  return inTransaction ? execute() : transaction(execute);
 }
 
 export async function initDatabase(): Promise<SqlJsDatabase> {
-  const SQL = await initSqlJs();
-
-  if (fs.existsSync(dbPath)) {
-    const fileBuffer = fs.readFileSync(dbPath);
-    db = new SQL.Database(fileBuffer);
-  } else {
-    db = new SQL.Database();
+  assertSynchronousContext();
+  if (db) return db;
+  if (initializing) return initializing;
+  initializing = (async () => {
+    SQL = await initSqlJs();
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    releaseDataLock = acquireDataLock(DATA_DIR);
+    try {
+      persistedData = fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : undefined;
+      db = new SQL.Database(persistedData);
+      enableForeignKeys(db);
+      transaction(() => {
+        db.run(initSQL);
+        const columns = new Set(queryAll('PRAGMA table_info(users)').map(column => column.name));
+        if (!columns.has('is_active')) {
+          db.run('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+        }
+        if (!columns.has('token_version')) {
+          db.run('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+        }
+        const projectColumns = new Set(queryAll('PRAGMA table_info(innovations)').map(column => column.name));
+        for (const [name, definition] of Object.entries({
+          revision: 'INTEGER NOT NULL DEFAULT 1', source_type: 'TEXT', competition_year: 'INTEGER',
+          competition_name: 'TEXT', award: 'TEXT', team_members: 'TEXT', project_department: 'TEXT',
+          implementation_status: 'TEXT', outcomes: 'TEXT',
+        })) {
+          if (!projectColumns.has(name)) db.run(`ALTER TABLE innovations ADD COLUMN ${name} ${definition}`);
+        }
+        db.run(defaultCategories);
+      });
+      return db;
+    } catch (error) {
+      db?.close();
+      db = undefined;
+      persistedData = undefined;
+      releaseDataLock?.();
+      releaseDataLock = undefined;
+      throw error;
+    }
+  })();
+  try {
+    return await initializing;
+  } finally {
+    initializing = undefined;
   }
-
-  db.run("PRAGMA foreign_keys = ON;");
-  db.run(initSQL);
-  db.run(defaultCategories);
-  saveDb();
-
-  return db;
 }
 
-export default { initDatabase, getDb, queryAll, queryOne, run, saveDb };
+// All managed writes are already durable; shutdown must not create an extra save.
+export function closeDatabase(): void {
+  assertSynchronousContext();
+  if (inTransaction || initializing) throw new Error('Cannot close database during a transaction or initialization');
+  if (db) db.close();
+  db = undefined;
+  persistedData = undefined;
+  releaseDataLock?.();
+  releaseDataLock = undefined;
+}
+
+export default { initDatabase, getDb, queryAll, queryOne, run, transaction, saveDb, closeDatabase };
