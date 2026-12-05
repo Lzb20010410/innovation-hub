@@ -1,17 +1,18 @@
 import { Routes, Route, Navigate, useLocation, useNavigate, type Location } from 'react-router-dom';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Alert, Button, Spin, message } from 'antd';
 import MainLayout from './components/MainLayout';
-import LoginPage from './pages/LoginPage';
-import HomePage from './pages/HomePage';
-import ExplorePage from './pages/ExplorePage';
-import DetailPage from './pages/DetailPage';
-import SubmitPage from './pages/SubmitPage';
-import MyInnovations from './pages/MyInnovations';
-import AdminPage from './pages/AdminPage';
-import AccountPage from './pages/AccountPage';
-import FavoritesPage from './pages/FavoritesPage';
 import { authAPI } from './services/api';
+
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const ExplorePage = lazy(() => import('./pages/ExplorePage'));
+const DetailPage = lazy(() => import('./pages/DetailPage'));
+const SubmitPage = lazy(() => import('./pages/SubmitPage'));
+const MyInnovations = lazy(() => import('./pages/MyInnovations'));
+const AdminPage = lazy(() => import('./pages/AdminPage'));
+const AccountPage = lazy(() => import('./pages/AccountPage'));
+const FavoritesPage = lazy(() => import('./pages/FavoritesPage'));
 
 export interface User {
   id: number;
@@ -118,7 +119,7 @@ function App() {
   }
 
   return (
-    <>
+    <Suspense fallback={<div className="app-loading" role="status" aria-label="正在加载页面"><Spin /></div>}>
     <Routes location={backgroundLocation || location}>
       <Route path="/login" element={
         user ? <Navigate to="/" /> : <LoginPage onLogin={handleLogin} />
@@ -155,7 +156,7 @@ function App() {
         <Route path="/detail/:id" element={<DetailPage user={user} modal onClose={() => navigate(-1)} onProjectChange={handleProjectChange} />} />
       </Routes>
     )}
-    </>
+    </Suspense>
   );
 }
 

@@ -213,6 +213,8 @@ const react = {
       h.effects.push(() => { slot.cleanup = fn(); });
     }
   },
+  lazy(factory) { return { $$typeof: 'react.lazy', factory }; },
+  Suspense: 'Suspense',
 };
 function nodes(node, predicate) {
   if (!node || typeof node !== 'object') return [];
@@ -238,12 +240,16 @@ function appHarness(token = 'current-token') {
     antd: { Spin: 'Spin', Alert: 'Alert', Button: 'Button', message: { error: value => h.messages.push(value), success: value => h.messages.push(value) } },
     './services/api': { authAPI: h.auth },
   };
-  for (const name of ['LoginPage', 'HomePage', 'ExplorePage', 'DetailPage', 'SubmitPage', 'MyInnovations', 'AdminPage', 'AccountPage', 'FavoritesPage']) imports['./pages/' + name] = name;
+  for (const name of ['LoginPage', 'HomePage', 'ExplorePage', 'DetailPage', 'SubmitPage', 'MyInnovations', 'AdminPage', 'AccountPage', 'FavoritesPage']) imports['./pages/' + name] = { __esModule: true, default: name };
   imports['./components/MainLayout'] = 'MainLayout';
   h.App = load('client/src/App.tsx', imports, { localStorage: h.localStorage });
   h.render = () => { current = h; h.index = 0; h.tree = h.App.default(); return h; };
   h.flush = async () => { for (const fn of h.effects.splice(0)) fn(); await flush(); h.render(); };
   h.route = routePath => one(h, node => node.type === 'Route' && node.props.path === routePath).props.element;
+  h.page = async routePath => {
+    const type = h.route(routePath).type;
+    return type?.$$typeof === 'react.lazy' ? (await type.factory()).default : type;
+  };
   h.layout = () => one(h, node => node.type === 'Route' && node.props.element?.type === 'MainLayout').props.element;
   return h;
 }
@@ -319,7 +325,7 @@ test('edit and collection routes invalidate lists while preserving reader backgr
   const backgroundLocation = { pathname: '/explore' };
   h.location = { pathname: '/detail/7', state: { backgroundLocation } };
   h.render(); await h.flush();
-  assert.equal(h.route('/submit/:id').type, 'SubmitPage');
+  assert.equal(await h.page('/submit/:id'), 'SubmitPage');
   for (const routePath of ['/submit', '/submit/:id', '/my']) {
     const page = h.route(routePath);
     assert.equal(typeof page.props.onProjectChange, 'function');
@@ -332,6 +338,18 @@ test('edit and collection routes invalidate lists while preserving reader backgr
   const modal = one(h, node => node.type === 'Route' && node.props.element?.props.modal).props.element;
   modal.props.onClose();
   assert.deepEqual(h.navigations, [[-1]]);
+});
+
+test('route pages are code-split behind a visible suspense fallback', async () => {
+  const h = appHarness(); h.render(); await h.flush();
+  const boundaries = nodes(h.tree, node => node.type === 'Suspense');
+  assert(boundaries.length >= 1, 'lazy routes need a suspense boundary');
+  assert(boundaries.every(node => node.props.fallback), 'loading fallback must be renderable');
+  for (const routePath of ['/', '/explore', '/detail/:id', '/submit', '/submit/:id', '/my', '/account', '/favorites']) {
+    assert.equal(h.route(routePath).type?.$$typeof, 'react.lazy', routePath + ' must load on demand');
+  }
+  assert.equal(await h.page('/'), 'HomePage');
+  assert.equal(await h.page('/detail/:id'), 'DetailPage');
 });
 
 (async () => {
