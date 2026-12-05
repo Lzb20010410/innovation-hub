@@ -29,6 +29,11 @@ function projectInput(body: any, previous?: any, allowApproved = false): Record<
   return value;
 }
 
+function internalError(res: Response, err: unknown) {
+  console.error('创新项目接口内部错误', err);
+  res.status(500).json({ error: '服务器内部错误，请稍后重试' });
+}
+
 function recordEvent(id: number, actor: number, action: string, from: string | null, to: string, reason: string | null = null) {
   run('INSERT INTO project_events (innovation_id, actor_id, action, from_status, to_status, reason) VALUES (?, ?, ?, ?, ?, ?)', [id, actor, action, from, to, reason]);
 }
@@ -100,14 +105,14 @@ router.get('/', optionalAuthentication, (req: AuthRequest, res: Response) => {
     const data = queryAll(`SELECT i.*, u.display_name as author_name, u.avatar as author_avatar, u.department as author_department FROM innovations i LEFT JOIN users u ON i.author_id = u.id ${where} ${order} LIMIT ? OFFSET ?`, [...params, limitNum, offset]);
 
     res.json({ data, total: total.count, page: pageNum, limit: limitNum, totalPages: Math.ceil(total.count / limitNum) });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/hot', (_req: AuthRequest, res: Response) => {
   try {
     const data = queryAll(`SELECT i.*, u.display_name as author_name, u.avatar as author_avatar FROM innovations i LEFT JOIN users u ON i.author_id = u.id WHERE i.status = 'approved' ORDER BY i.likes_count DESC, i.views_count DESC LIMIT 10`);
     res.json(data);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/stats', (_req: AuthRequest, res: Response) => {
@@ -119,7 +124,7 @@ router.get('/stats', (_req: AuthRequest, res: Response) => {
     const categoryStats = queryAll("SELECT category, COUNT(*) as count FROM innovations WHERE status = 'approved' GROUP BY category ORDER BY count DESC");
     const monthlyStats = queryAll("SELECT strftime('%Y-%m', created_at) as month, COUNT(*) as count FROM innovations WHERE status = 'approved' GROUP BY month ORDER BY month DESC LIMIT 12");
     res.json({ totalInnovations, totalUsers, totalLikes, totalComments, categoryStats, monthlyStats });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/my', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -130,14 +135,14 @@ router.get('/my', authenticateToken, (req: AuthRequest, res: Response) => {
     if (status && status !== 'all') { where += ' AND i.status = ?'; params.push(status); }
     const data = queryAll(`SELECT i.*, u.display_name as author_name FROM innovations i LEFT JOIN users u ON i.author_id = u.id ${where} ORDER BY i.created_at DESC`, params);
     res.json(data);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/pending', authenticateToken, requireReviewer, (_req: AuthRequest, res: Response) => {
   try {
     const data = queryAll(`SELECT i.*, u.display_name as author_name, u.department as author_department FROM innovations i LEFT JOIN users u ON i.author_id = u.id WHERE i.status = 'pending' ORDER BY i.created_at ASC`);
     res.json(data);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/favorites', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -158,7 +163,7 @@ router.get('/:id', optionalAuthentication, (req: AuthRequest, res: Response) => 
     innovation.history = req.user && (req.user.id === project.author_id || ['admin', 'reviewer'].includes(req.user.role))
       ? queryAll('SELECT e.*, u.display_name AS actor_name FROM project_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.innovation_id = ? ORDER BY e.id', [project.id]) : [];
     res.json(innovation);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -180,7 +185,7 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
       return created.lastId;
     });
     res.json({ id: lastId, status: input.status, revision: 1, message: input.status === 'draft' ? '已保存为草稿' : input.status === 'approved' ? '已直接入库' : '投稿成功，等待审核' });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -222,7 +227,7 @@ router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
     });
     const cleanupPending = removePhysicalFiles(removed);
     res.json({ id: innovation.id, status: input.status, revision: innovation.revision + 1, cleanupPending, message: input.status === 'draft' ? '草稿已保存' : '已提交最新版本，等待审核' });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.post('/:id/review', authenticateToken, requireReviewer, (req: AuthRequest, res: Response) => {
@@ -245,7 +250,7 @@ router.post('/:id/review', authenticateToken, requireReviewer, (req: AuthRequest
         [innovation.author_id, status, action === 'approve' ? '投稿已通过' : '投稿需修改', `「${innovation.title}」${reason ? `需修改：${reason}` : '已通过审核'}`, innovation.id]);
     });
     res.json({ status, revision: innovation.revision + 1, message: action === 'approve' ? '已通过' : '已驳回' });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.post('/:id/like', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -262,7 +267,7 @@ router.post('/:id/like', authenticateToken, (req: AuthRequest, res: Response) =>
       }
     });
     res.json({ liked: !existing });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/:id/like-status', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -270,7 +275,7 @@ router.get('/:id/like-status', authenticateToken, (req: AuthRequest, res: Respon
     if (!readableProject(req.params.id, req, res)) return;
     const existing = queryOne('SELECT id FROM likes WHERE innovation_id = ? AND user_id = ?', [req.params.id, req.user!.id]);
     res.json({ liked: !!existing });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.get('/:id/favorite-status', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -291,7 +296,7 @@ router.post('/:id/favorite', authenticateToken, (req: AuthRequest, res: Response
       run('INSERT INTO favorites (innovation_id, user_id) VALUES (?, ?)', [req.params.id, req.user!.id]);
       res.json({ favorited: true });
     }
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.delete('/:id/attachments/:attId', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -312,7 +317,7 @@ router.delete('/:id/attachments/:attId', authenticateToken, (req: AuthRequest, r
     });
     const cleanupPending = removePhysicalFiles([att]);
     res.json({ status, revision: innovation.revision + 1, cleanupPending, message: status === 'pending' ? '附件已删除，最新版本等待审核' : '附件已删除' });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 router.delete('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
@@ -330,7 +335,7 @@ router.delete('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
     });
     const cleanupPending = removePhysicalFiles(atts);
     res.json({ cleanupPending, message: '删除成功' });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err) { internalError(res, err); }
 });
 
 export default router;

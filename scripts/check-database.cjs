@@ -344,3 +344,33 @@ test('owned lifecycle closes cleanly and reopens the persisted database', async 
   await f.database.initDatabase();
   assert.deepEqual(f.database.queryAll('SELECT username FROM users'), [{ username: 'survives-close' }]);
 });
+
+test('project route internal failures answer generically and log details server-side', async t => {
+  const f = await fixture(t);
+  const previous = process.env.DATA_DIR;
+  let router;
+  try {
+    process.env.DATA_DIR = f.dataDir;
+    router = f.load('routes/innovations.js').default;
+  } finally {
+    if (previous === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = previous;
+  }
+  f.database.closeDatabase();
+  const layer = router.stack.find(item => item.route?.path === '/' && item.route.methods.get);
+  const handler = layer.route.stack[layer.route.stack.length - 1].handle;
+  const res = {
+    statusCode: 200, body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...args) => logged.push(args);
+  try { await handler({ query: {} }, res, () => {}); }
+  finally { console.error = originalError; }
+  assert.equal(res.statusCode, 500);
+  assert.equal(res.body.error, '服务器内部错误，请稍后重试');
+  assert(!/closed|initializ|sqlite|database/i.test(res.body.error), 'raw internal detail must not reach the client');
+  assert(logged.length > 0, 'internal detail must be logged server-side');
+});
