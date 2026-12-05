@@ -53,7 +53,11 @@ const fixture = {
   attachments: [{ id: 31, stored_name: 'fixture.pdf', original_name: 'Evidence.pdf', mime_type: 'application/pdf', size: 100 }],
 };
 function mount(page = 'SubmitPage', options = {}) {
-  const h = { slots: [], effects: [], index: 0, params: { id: options.id === undefined ? '7' : options.id }, messages: [], calls: [], navigation: [] };
+  const h = { slots: [], effects: [], index: 0, params: { id: options.id === undefined ? '7' : options.id }, messages: [], calls: [], navigation: [], windowEvents: {} };
+  const windowStub = {
+    addEventListener(type, fn) { (h.windowEvents[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { h.windowEvents[type] = (h.windowEvents[type] || []).filter(f => f !== fn); },
+  };
   let values = {};
   h.form = {
     resetFields() { values = {}; }, setFieldsValue(v) { Object.assign(values, v); },
@@ -90,7 +94,7 @@ function mount(page = 'SubmitPage', options = {}) {
   const source = fs.readFileSync(path.join(root, 'client/src/pages', page + '.tsx'), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(code, {
-    module, exports: module.exports, console, FormData, AbortController, URL,
+    module, exports: module.exports, console, FormData, AbortController, URL, window: windowStub,
     require(name) {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
@@ -119,6 +123,11 @@ const save = h => one(h, n => n.type === 'Button' && text(n).includes('保存草
 const submit = h => one(h, n => n.type === 'Button' && /提交建议|提交审核|重新提交/.test(text(n))).props.onClick();
 const upload = h => one(h, n => n.type === h.types.Upload);
 const writes = h => h.calls.filter(c => ['create', 'update'].includes(c.name));
+const leave = h => {
+  const event = { prevented: false, returnValue: 'untouched', preventDefault() { this.prevented = true; } };
+  for (const fn of h.windowEvents.beforeunload || []) fn(event);
+  return event;
+};
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 
@@ -345,6 +354,25 @@ test('admin direct publish is create-only, needs complete fields and is hidden f
     const other = mount('SubmitPage', options); await other.flush();
     assert.equal(nodes(other.tree, n => /直接入库/.test(text(n))).length, 0, 'direct publish must be admin-create-only');
   }
+});
+
+test('unsaved edits and attachment changes warn before leaving; clean or saved pages do not', async () => {
+  const h = mount('SubmitPage', { id: null }); await h.flush();
+  assert.equal(leave(h).prevented, false, 'clean new form must not warn');
+  const form = one(h, n => n.type === h.types.Form);
+  assert.equal(typeof form.props.onValuesChange, 'function', 'form must report user edits');
+  form.props.onValuesChange();
+  assert.equal(leave(h).prevented, true, 'typed edits must warn before leaving');
+  h.form.setFieldsValue({ title: 'Unsaved draft' }); await save(h);
+  assert.equal(leave(h).prevented, false, 'saved draft must not warn');
+  const files = mount('SubmitPage', { id: null }); await files.flush();
+  upload(files).props.onChange({ fileList: [{ uid: 'n', name: 'n.pdf', status: 'done', response: { stored_name: 'n.pdf' } }] });
+  assert.equal(leave(files).prevented, true, 'attachment selection must warn');
+  const edit = mount(); await edit.flush();
+  one(edit, n => n.type === edit.types.Form).props.onValuesChange();
+  assert.equal(leave(edit).prevented, true);
+  edit.unmount();
+  assert.equal((edit.windowEvents.beforeunload || []).length, 0, 'unmount must remove the listener');
 });
 
 (async () => {

@@ -52,6 +52,18 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
   const uploading = useRef(new Set<string>());
   const removing = useRef(new Set<string>());
   const [removingCount, setRemovingCount] = useState(0);
+  const dirtyRef = useRef(false);
+  const markDirty = () => { dirtyRef.current = true; };
+
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
 
   const setFiles = (files: SubmissionFile[]) => {
     filesRef.current = files;
@@ -76,6 +88,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
     setRemovingCount(0);
     submitLock.current = false;
     aiLock.current = false;
+    dirtyRef.current = false;
     setSubmitting(false);
     setAiLoading(false);
     setAiSuggestion('');
@@ -166,6 +179,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
   };
 
   const handleFileChange: NonNullable<UploadProps<AttachmentMeta>['onChange']> = ({ fileList: files }) => {
+    markDirty();
     // Restore server identity if Upload supplies a fresh object for an existing item.
     setFiles(files.map(file => {
       const old = existingFiles.find(item => item.uid === file.uid || item.response?.stored_name === file.response?.stored_name);
@@ -183,6 +197,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
     const old = existingFiles.find(item => item.uid === file.uid || item.response?.stored_name === file.response?.stored_name);
     // Attached files are deselected only; update is the single authoritative mutation.
     if (old) {
+      markDirty();
       setFiles(filesRef.current.filter(item => item.uid !== file.uid));
       return true;
     }
@@ -192,6 +207,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
     try {
       if (file.response?.stored_name) await uploadAPI.remove(file.response.stored_name);
       if (request !== generation.current) return false;
+      markDirty();
       setFiles(filesRef.current.filter(item => item.uid !== file.uid));
       return true;
     } catch (error: any) {
@@ -246,6 +262,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
       if (request !== generation.current) return;
       if (Number.isInteger(res.data.revision)) setRevision(res.data.revision);
       message.success(res.data.message || (status === 'draft' ? '已保存为草稿' : status === 'approved' ? '已直接入库' : '投稿成功，等待审核！'));
+      dirtyRef.current = false;
       onProjectChange?.();
       navigate('/my');
     } catch (error: any) {
@@ -328,7 +345,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
       <div className="submit-layout">
         <div style={{ minWidth: 0 }}>
           <div className="submit-form" style={{ background: 'var(--bg-card)', minWidth: 0 }}>
-            <Form form={form} layout="vertical" size="large" initialValues={defaults} disabled={submitting}>
+            <Form form={form} layout="vertical" size="large" initialValues={defaults} disabled={submitting} onValuesChange={markDirty}>
               <Form.Item name="title" label="标题" rules={[{ required: true, whitespace: true, message: '请输入标题' }, { max: 200 }]}>
                 <Input placeholder="请输入创新建议标题" maxLength={200} style={{ fontSize: 20, fontWeight: 600 }} />
               </Form.Item>
@@ -398,6 +415,7 @@ export default function SubmitPage({ user, onProjectChange }: Props) {
                 {existingFiles.filter(old => !fileList.some(file => file.response?.id === old.response?.id)).map(old => (
                   <Button key={old.uid} type="link" disabled={disabled || removingCount > 0 || fileList.length >= 5} onClick={() => {
                     if (submitLock.current || conflict || removing.current.size > 0 || filesRef.current.length >= 5 || filesRef.current.some(file => file.uid === old.uid)) return;
+                    markDirty();
                     setFiles([...filesRef.current, old]);
                   }} style={{ height: 'auto', whiteSpace: 'normal', textAlign: 'left' }}>恢复附件：{old.name}</Button>
                 ))}
