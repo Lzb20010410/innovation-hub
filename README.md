@@ -61,6 +61,8 @@ A5 轻透玻璃用于导航与控制区域，正文保持实底；减少透明�
 
 关于 esbuild 临时文件报错：根因是 esbuild 处理超过 1MB 的整块代码时会写随机名临时文件，本机安全软件（实测为火绒，Windows Defender 实时防护已关闭）扫描占用该文件导致删除被拒。现已把压缩改为 terser、构建目标改为 `esnext`，esbuild 只处理小体积单文件，不再产生该临时文件，**同事拿去用无需任何安全软件设置**。若仍想排除干扰，可在火绒"信任区"添加项目文件夹（脚本不会改动系统安全设置）。
 
+关于首次安装依赖报 `node-gyp` / `Could not find any Visual Studio installation`：根因是 `better-sqlite3` 13.x 用 `package.json` 里的 `gypfile:false` 关闭 npm 的隐式编译，而 npm 生成 `package-lock.json` 时不保留该字段，于是从 lock 安装时 npm 仍把它当需现场编译的原生包，自动执行 `node-gyp rebuild`；node-gyp 在 Windows 上先探测 Visual Studio，早于 `binding.gyp` 里"已有预编译二进制就零目标"的短路，因此没装 VS C++ 工作负载的机器必然失败（不带 lock 直接装同一个包则 2 秒成功，可作对照）。现于 `server/.npmrc` 设 `ignore-scripts=true`：该包自带各平台 `prebuilds`，server 侧没有任何依赖需要安装脚本，`npm run build/dev/test` 等显式命令不受影响。client 未加此配置，esbuild 的 postinstall 照常执行。若将来引入需要安装脚本的 server 依赖，须重新评估这一行。
+
 ### 部署说明与隔离预览
 
 详见 [本机与服务器试用部署说明](docs/deployment.md)：Windows 本机、Linux 单实例和 SSH 隧道、停服备份、恢复、更新及验收清单。
@@ -109,6 +111,8 @@ docs/                 功能设计和部署说明
 本轮验证（2026-12-06 深夜）：`npm test` 252 项通过、0 失败；`tsc --noEmit` 与前后端 `npm run build` 退出码 0；`git diff --check` 通过。新增 WAL 保证测试先红后绿（WAL 生效、写入先落日志、`saveDb` 归档后主文件独立完整、停服清除边文件）；备份守卫测试经"去掉 checkpoint + 校验改只读"临时削弱后确实变红，恢复后复绿。真实数据**副本**验收：8 用户 / 19 项目 / 13 评论 / 1 附件 / 8 分类迁移前后计数一致，journal 由 delete 转 wal，健康检查 `{"status":"ok","database":"connected"}`、首页 200、公开目录 total=13 且返回 13 行、详情 200；备份 / 校验 / 恢复三个命令入口在同一副本上通过，恢复出的主文件与源逐字节一致，备份目录无 WAL 边文件。**真实数据目录验收已完成**：停服后先重做干净备份，再启动迁移后的构建——残留锁（属主 PID 已退出）自动接管并打印 `[dataLock]` 日志，真实目录上 WAL 生效，健康检查 `{"status":"ok","database":"connected"}`、首页 200、公开目录 total=13 返回 13 行；`initDatabase → closeDatabase` 后 `journal=wal / synchronous=FULL / foreign_keys=ON`，数据目录只剩完整的 `innovation.db`（与既有 `.bak`、`uploads`），锁已释放。11 张表计数与 `SUM(views_count)=7747`、`SUM(likes_count)=570` 前后完全一致，**真实数据内容零改动**（详情接口会 `views_count+1`，故真实目录验收只请求只读接口）。Windows 上 `SIGINT` 实测等价强制结束（退出码 1、锁遗留），由自动接管兜底；想干净停服仍应在窗口按 `Ctrl+C` 等它自行退出。未调用真实 AI、未执行演示数据重置。
 
 顺带核实的既有数据问题：真实库 `attachments` 有 1 条记录（项目 25，`test.png`）指向 `server/data/uploads/` 中已不存在的文件，该目录为空且迁移前备份里同样为空。备份工具据此正确拒绝生成"完整备份"（退出码 1、不留备份目录）。这不是本轮迁移引入的，清理须先确定保留策略，不得直接删除真实附件记录。
+
+本轮验证（2026-12-07，首次安装触发 node-gyp 的修复）：新增 `server/.npmrc`（`ignore-scripts=true`），client 不加配置、esbuild postinstall 保持启用。在 `git archive HEAD` 导出的干净副本上删除全部 `node_modules`/`dist`/`server/data`，由 `scripts/start-windows.cjs` 自行走安装→构建→初始化→起服务，8 项检查通过：健康检查 `{"status":"ok","database":"connected"}`、安装日志无 `node-gyp rebuild`、server 的 `prebuilds/win32-x64.node` 与 client 的 esbuild 就位、新库 `total=0`（未灌演示数据）、首次 seed 的 admin 可登录、登录后可读待审列表、首页 200 HTML；停服后 3001 无监听。对照实验：同一副本不带 lock 直接装 `better-sqlite3@13.2.0` 约 2 秒成功，带 lock 且无 `.npmrc` 则复现 `Could not find any Visual Studio installation`。仓库 `npm test` 252 项通过、0 失败，前后端 `npm run build` 退出码 0，`git diff --check` 通过。真实数据目录与真实 `.env` 未触碰，未调用真实 AI。
 
 本轮使用 Windows / Node.js 24。在项目根目录逐条执行：
 
