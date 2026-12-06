@@ -217,7 +217,7 @@ ssh -N -o ExitOnForwardFailure=yes -p $sshPort -L 127.0.0.1:13001:127.0.0.1:3001
 
 默认目录为 `server/data`，也可在 `server/.env` 指定 `DATA_DIR` 的绝对路径。数据库 `innovation.db` 与 `uploads` 必须放在同一数据目录，不能遗漏附件；以下命令中的源目录要替换为实际 DATA_DIR。
 
-sql.js 仍整库驻内存；同步事务和临时文件替换增强了异常恢复，但不等于支持多实例或断电无损。应用、seed、备份和恢复使用 `.writer.lock` 排他锁：
+数据库引擎为 SQLite（`better-sqlite3`，预编译原生二进制，无需 node-gyp 编译），启用 WAL 日志与 `synchronous=FULL`：写入按页落盘，事务原子性由 SQLite 保证，不再整库导出覆写。WAL 依赖本地文件系统的共享内存支持，网络盘上会启用失败并明确报错。运行时数据目录会出现 `innovation.db-wal`、`innovation.db-shm` 两个边文件，正常停服（`closeDatabase`）会归档并清除它们，只留下完整的 `innovation.db`。仍不支持多实例共用目录，也不承诺断电绝对无损。应用、seed、备份和恢复使用 `.writer.lock` 排他锁：
 
 - 维护前正常停服；禁止集群、共享网络盘、多实例、蓝绿并行或零停机 reload 共用目录。
 - 遇到“数据目录已锁定”先查运行进程，不能反复重试或手工删锁。
@@ -248,6 +248,8 @@ git rev-parse HEAD > "$backup.revision.txt"
 ```
 
 父目录须存在，目标备份目录必须不存在，由工具创建。工具检查数据库完整性、外键、附件引用，并备份数据库、全部平面附件与 SHA256 清单 `manifest.json`；缺附件或校验失败不会报成功，不复制运行锁。
+
+备份前工具会先把 WAL 归档进主文件（`wal_checkpoint(TRUNCATE)`），因此备份里的 `innovation.db` 自身完整，不含 `-wal`/`-shm`。**不要手工只拷 `innovation.db`**：服务运行中或异常退出后，最近的提交可能仍在 `innovation.db-wal` 里，只拷主文件会静默丢数据。要么用上面的命令，要么先正常停服再整目录复制。
 
 另行保管环境配置、对应源码版本和未提交改动；版本号本身无法恢复未提交代码。数据库可能含 AI 密钥，备份不加密，应限制权限并另存到受控独立存储。校验值检测损坏，不证明来源可信，仅恢复自己保管的可信备份。
 

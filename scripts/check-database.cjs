@@ -33,19 +33,71 @@ function insertProject(database, authorId, title = 'Fixture project') {
     [title, 'Fixture summary', 'Fixture content', '技术创新', authorId]);
 }
 
-async function diskRows(f, sql) {
-  const SQL = await f.dependency('sql.js')();
-  const disk = new SQL.Database(fs.readFileSync(f.dbPath));
+// A second connection must see committed writes, including ones still only in the WAL.
+function diskRows(f, sql) {
+  const Database = f.dependency('better-sqlite3');
+  const disk = new Database(f.dbPath, { fileMustExist: true });
   try {
-    return disk.exec(sql)[0]?.values || [];
+    return disk.prepare(sql).all();
   } finally {
     disk.close();
   }
 }
 
-test('transaction exceptions restore memory and leave the disk byte-for-byte unchanged', async t => {
+// Copying only the main file is what backup does; it proves the WAL has been folded in.
+function mainFileRows(f, sql) {
+  const isolated = fs.mkdtempSync(path.join(f.root, 'main-only-'));
+  fs.copyFileSync(f.dbPath, path.join(isolated, 'innovation.db'));
+  const Database = f.dependency('better-sqlite3');
+  const copy = new Database(path.join(isolated, 'innovation.db'));
+  try {
+    return copy.prepare(sql).all();
+  } finally {
+    copy.close();
+  }
+}
+
+function legacyDatabase(f, sql) {
+  fs.mkdirSync(f.dataDir, { recursive: true });
+  const Database = f.dependency('better-sqlite3');
+  const legacy = new Database(f.dbPath);
+  try {
+    // Old databases were written without enforcement and may already hold orphan rows.
+    legacy.pragma('foreign_keys = OFF');
+    legacy.exec(sql);
+  } finally {
+    legacy.close();
+  }
+}
+
+test('the connection uses WAL journalling and full synchronous durability', async t => {
   const f = await fixture(t);
-  const before = fs.readFileSync(f.dbPath);
+  assert.equal(f.database.queryOne('PRAGMA journal_mode').journal_mode, 'wal');
+  assert.equal(f.database.queryOne('PRAGMA synchronous').synchronous, 2);
+  assert.equal(f.database.queryOne('PRAGMA foreign_keys').foreign_keys, 1);
+});
+
+test('a committed write reaches the write-ahead log before any checkpoint', async t => {
+  const f = await fixture(t);
+  insertUser(f.database, 'wal-resident');
+  const wal = path.join(f.dataDir, 'innovation.db-wal');
+  assert.ok(fs.existsSync(wal), 'WAL mode must keep a write-ahead log beside the main file');
+  assert.ok(fs.statSync(wal).size > 0);
+  assert.deepEqual(diskRows(f, 'SELECT username FROM users'), [{ username: 'wal-resident' }]);
+  assert.deepEqual(mainFileRows(f, "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"), []);
+});
+
+test('saveDb folds the write-ahead log into a main file that is complete on its own', async t => {
+  const f = await fixture(t);
+  insertUser(f.database, 'checkpointed');
+  assert.deepEqual(mainFileRows(f, "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"), []);
+  f.database.saveDb();
+  assert.deepEqual(mainFileRows(f, 'SELECT username FROM users'), [{ username: 'checkpointed' }]);
+  assert.deepEqual(diskRows(f, 'SELECT username FROM users'), [{ username: 'checkpointed' }]);
+});
+
+test('transaction exceptions roll back and stay invisible to an independent reader', async t => {
+  const f = await fixture(t);
   const failure = new Error('fixture rollback');
   assert.throws(() => f.database.transaction(() => {
     const user = insertUser(f.database);
@@ -54,47 +106,31 @@ test('transaction exceptions restore memory and leave the disk byte-for-byte unc
   }), error => error === failure);
   assert.equal(f.database.queryOne('SELECT count(*) AS count FROM users').count, 0);
   assert.equal(f.database.queryOne('SELECT count(*) AS count FROM innovations').count, 0);
-  assert.deepEqual(fs.readFileSync(f.dbPath), before);
+  assert.deepEqual(diskRows(f, 'SELECT username FROM users'), []);
   insertUser(f.database, 'after-rollback');
-  assert.deepEqual(await diskRows(f, 'SELECT username FROM users'), [['after-rollback']]);
+  assert.deepEqual(diskRows(f, 'SELECT username FROM users'), [{ username: 'after-rollback' }]);
 });
 
-test('a successful multiwrite transaction persists once, after all related writes', async t => {
+test('a successful multiwrite transaction commits every related row for an independent reader', async t => {
   const f = await fixture(t);
-  const before = fs.readFileSync(f.dbPath);
-  const originalRename = fs.renameSync;
-  let writes = 0;
-  fs.renameSync = function (source, destination) {
-    if (path.resolve(destination) === f.dbPath) {
-      writes++;
-      assert.equal(path.dirname(source), f.dataDir);
-      assert.notEqual(source, destination);
-    }
-    return originalRename.apply(this, arguments);
-  };
-  let result;
-  try {
-    result = f.database.transaction(() => {
-      const user = insertUser(f.database);
-      assert.equal(user.changes, 1);
-      const project = insertProject(f.database, user.lastId);
-      assert.equal(project.changes, 1);
-      assert.ok(user.lastId > 0);
-      assert.ok(project.lastId > 0);
-      assert.deepEqual(fs.readFileSync(f.dbPath), before);
-      return 'committed';
-    });
-  } finally {
-    fs.renameSync = originalRename;
-  }
+  const result = f.database.transaction(() => {
+    const user = insertUser(f.database);
+    assert.equal(user.changes, 1);
+    const project = insertProject(f.database, user.lastId);
+    assert.equal(project.changes, 1);
+    assert.ok(user.lastId > 0);
+    assert.ok(project.lastId > 0);
+    return 'committed';
+  });
   assert.equal(result, 'committed');
-  assert.equal(writes, 1);
-  assert.deepEqual(await diskRows(f, 'SELECT u.username, i.title FROM users u JOIN innovations i ON i.author_id = u.id'),
-    [['fixture-user', 'Fixture project']]);
-  assert.deepEqual(fs.readdirSync(f.dataDir), ['.writer.lock', 'innovation.db']);
+  assert.deepEqual(diskRows(f, 'SELECT u.username, i.title FROM users u JOIN innovations i ON i.author_id = u.id'),
+    [{ username: 'fixture-user', title: 'Fixture project' }]);
+  f.database.saveDb();
+  assert.deepEqual(mainFileRows(f, 'SELECT u.username, i.title FROM users u JOIN innovations i ON i.author_id = u.id'),
+    [{ username: 'fixture-user', title: 'Fixture project' }]);
 });
 
-test('foreign keys remain enforced after repeated exports and standalone saves', async t => {
+test('foreign keys remain enforced after repeated writes and checkpoints', async t => {
   const f = await fixture(t);
   const user = insertUser(f.database);
   const project = insertProject(f.database, user.lastId);
@@ -102,75 +138,13 @@ test('foreign keys remain enforced after repeated exports and standalone saves',
     f.database.run('UPDATE innovations SET views_count = views_count + 1 WHERE id = ?', [project.lastId]);
     f.database.saveDb();
     assert.equal(f.database.queryOne('PRAGMA foreign_keys').foreign_keys, 1);
-    const before = fs.readFileSync(f.dbPath);
     assert.throws(() => insertProject(f.database, 999999), /FOREIGN KEY constraint failed/);
     assert.throws(() => f.database.run('DELETE FROM users WHERE id = ?', [user.lastId]), /FOREIGN KEY constraint failed/);
-    assert.deepEqual(fs.readFileSync(f.dbPath), before);
+    assert.equal(f.database.queryOne('SELECT count(*) AS count FROM innovations').count, 1);
+    assert.equal(f.database.queryOne('SELECT count(*) AS count FROM users').count, 1);
   }
   assert.equal(f.database.queryOne('SELECT views_count FROM innovations').views_count, 3);
-});
-
-for (const grouped of [false, true]) {
-  test(`failed rename restores disk and memory for ${grouped ? 'a transaction' : 'standalone run'}`, async t => {
-    const f = await fixture(t);
-    insertUser(f.database, 'retained');
-    const before = fs.readFileSync(f.dbPath);
-    const unrelated = path.join(f.dataDir, 'innovation.db.other-writer.tmp');
-    fs.writeFileSync(unrelated, 'not our temporary file');
-    const originalRename = fs.renameSync;
-    const failure = Object.assign(new Error('fixture rename failure'), { code: 'EACCES' });
-    fs.renameSync = function (source, destination) {
-      if (path.resolve(destination) === f.dbPath) throw failure;
-      return originalRename.apply(this, arguments);
-    };
-    try {
-      assert.throws(() => {
-        if (grouped) f.database.transaction(() => {
-          const user = insertUser(f.database, 'not-committed');
-          insertProject(f.database, user.lastId);
-        });
-        else insertUser(f.database, 'not-committed');
-      }, error => error === failure);
-    } finally {
-      fs.renameSync = originalRename;
-    }
-    assert.deepEqual(fs.readFileSync(f.dbPath), before);
-    assert.deepEqual(f.database.queryAll('SELECT username FROM users'), [{ username: 'retained' }]);
-    assert.equal(f.database.queryOne('SELECT count(*) AS count FROM innovations').count, 0);
-    assert.equal(f.database.queryOne('PRAGMA foreign_keys').foreign_keys, 1);
-    assert.deepEqual(fs.readdirSync(f.dataDir).sort(), ['.writer.lock', 'innovation.db', 'innovation.db.other-writer.tmp']);
-    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'not our temporary file');
-    insertUser(f.database, 'recovered');
-    assert.deepEqual(await diskRows(f, 'SELECT username FROM users ORDER BY id'), [['retained'], ['recovered']]);
-  });
-}
-
-test('a failed fsync never replaces the durable file and cleans its temporary file', async t => {
-  const f = await fixture(t);
-  const before = fs.readFileSync(f.dbPath);
-  const originalOpen = fs.openSync;
-  const originalFsync = fs.fsyncSync;
-  const owned = new Set();
-  const failure = new Error('fixture fsync failure');
-  fs.openSync = function (filename) {
-    const fd = originalOpen.apply(this, arguments);
-    if (typeof filename === 'string' && path.dirname(filename) === f.dataDir && filename !== f.dbPath) owned.add(fd);
-    return fd;
-  };
-  fs.fsyncSync = function (fd) {
-    if (owned.has(fd)) throw failure;
-    return originalFsync.apply(this, arguments);
-  };
-  try {
-    assert.throws(() => insertUser(f.database), error => error === failure);
-  } finally {
-    fs.openSync = originalOpen;
-    fs.fsyncSync = originalFsync;
-  }
-  assert.deepEqual(fs.readFileSync(f.dbPath), before);
-  assert.equal(f.database.queryOne('SELECT count(*) AS count FROM users').count, 0);
-  assert.deepEqual(fs.readdirSync(f.dataDir), ['.writer.lock', 'innovation.db']);
-  insertUser(f.database, 'after-fsync-failure');
+  assert.deepEqual(mainFileRows(f, 'SELECT views_count FROM innovations'), [{ views_count: 3 }]);
 });
 
 test('nested transactions are rejected before invoking the nested callback', async t => {
@@ -182,25 +156,23 @@ test('nested transactions are rejected before invoking the nested callback', asy
     insertUser(f.database, 'outer-second');
   });
   assert.equal(invoked, false);
-  assert.deepEqual(await diskRows(f, 'SELECT username FROM users ORDER BY id'), [['outer'], ['outer-second']]);
+  assert.deepEqual(diskRows(f, 'SELECT username FROM users ORDER BY id'), [{ username: 'outer' }, { username: 'outer-second' }]);
 });
 
 test('async callbacks are rejected without invoking them', async t => {
   const f = await fixture(t);
   let invoked = false;
-  const before = fs.readFileSync(f.dbPath);
   assert.throws(() => f.database.transaction(async () => {
     invoked = true;
     insertUser(f.database, 'async-leak');
     await Promise.resolve();
   }), /synchronous|async/i);
   assert.equal(invoked, false);
-  assert.deepEqual(fs.readFileSync(f.dbPath), before);
+  assert.deepEqual(diskRows(f, 'SELECT count(*) AS count FROM users'), [{ count: 0 }]);
 });
 
 test('promise-returning callbacks roll back and cannot write in a later continuation', async t => {
   const f = await fixture(t);
-  const before = fs.readFileSync(f.dbPath);
   let continuation;
   assert.throws(() => f.database.transaction(() => {
     insertUser(f.database, 'before-promise');
@@ -209,23 +181,21 @@ test('promise-returning callbacks roll back and cannot write in a later continua
   }), /synchronous|async/i);
   await assert.rejects(continuation, /synchronous|transaction/i);
   assert.equal(f.database.queryOne('SELECT count(*) AS count FROM users').count, 0);
-  assert.deepEqual(fs.readFileSync(f.dbPath), before);
+  assert.deepEqual(diskRows(f, 'SELECT count(*) AS count FROM users'), [{ count: 0 }]);
 });
 
 test('standalone SQL failure rolls back rows retained by SQLite ON CONFLICT FAIL', async t => {
   const f = await fixture(t);
-  const before = fs.readFileSync(f.dbPath);
   assert.throws(() => f.database.run(`
     INSERT OR FAIL INTO users (username, password, display_name) VALUES
       ('duplicate', 'fake-hash', 'First'), ('duplicate', 'fake-hash', 'Second');
   `), /UNIQUE constraint failed/);
   assert.equal(f.database.queryOne('SELECT count(*) AS count FROM users').count, 0);
-  assert.deepEqual(fs.readFileSync(f.dbPath), before);
+  assert.deepEqual(diskRows(f, 'SELECT count(*) AS count FROM users'), [{ count: 0 }]);
 });
 
-test('manual saves cannot export or commit a transaction in progress', async t => {
+test('manual saves cannot checkpoint a transaction in progress', async t => {
   const f = await fixture(t);
-  const before = fs.readFileSync(f.dbPath);
   let invoked = false;
   assert.throws(() => f.database.transaction(() => {
     invoked = true;
@@ -234,65 +204,47 @@ test('manual saves cannot export or commit a transaction in progress', async t =
   }), /transaction/i);
   assert.equal(invoked, true);
   assert.equal(f.database.queryOne('SELECT count(*) AS count FROM users').count, 0);
-  assert.deepEqual(fs.readFileSync(f.dbPath), before);
+  assert.deepEqual(diskRows(f, 'SELECT count(*) AS count FROM users'), [{ count: 0 }]);
 });
 
-test('query binding errors release the real prepared statement', async t => {
+test('query binding errors leave the connection usable', async t => {
   const f = await fixture(t);
-  const connection = f.database.getDb();
-  const originalPrepare = connection.prepare;
-  let statement;
-  connection.prepare = function () {
-    statement = originalPrepare.apply(this, arguments);
-    return statement;
-  };
-  try {
-    assert.throws(() => f.database.queryAll('SELECT username FROM users WHERE username = ?', [{}]));
-    assert.throws(() => statement.step(), /closed/i);
-  } finally {
-    connection.prepare = originalPrepare;
-    statement?.free();
-  }
+  assert.throws(() => f.database.queryAll('SELECT username FROM users WHERE username = ?', [{}]));
+  insertUser(f.database, 'after-binding-error');
+  assert.deepEqual(f.database.queryAll('SELECT username FROM users'), [{ username: 'after-binding-error' }]);
+  assert.deepEqual(diskRows(f, 'SELECT username FROM users'), [{ username: 'after-binding-error' }]);
 });
 
 test('additive migration preserves independent old-schema users, projects and attachments', async t => {
   const f = await fixture(t, false);
-  fs.mkdirSync(f.dataDir, { recursive: true });
-  const SQL = await f.dependency('sql.js')();
-  const legacy = new SQL.Database();
-  try {
-    legacy.run(`
-      CREATE TABLE users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
-        password TEXT NOT NULL, display_name TEXT NOT NULL, email TEXT, avatar TEXT,
-        role TEXT DEFAULT 'user', department TEXT,
-        created_at DATETIME DEFAULT (datetime('now','localtime'))
-      );
-      CREATE TABLE innovations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, summary TEXT NOT NULL,
-        content TEXT NOT NULL, category TEXT NOT NULL, tags TEXT, author_id INTEGER NOT NULL,
-        status TEXT DEFAULT 'draft', cover_image TEXT, likes_count INTEGER DEFAULT 0,
-        views_count INTEGER DEFAULT 0, comments_count INTEGER DEFAULT 0, ai_suggestion TEXT,
-        reject_reason TEXT, reviewer_id INTEGER, reviewed_at DATETIME,
-        created_at DATETIME DEFAULT (datetime('now','localtime')),
-        updated_at DATETIME DEFAULT (datetime('now','localtime')),
-        FOREIGN KEY (author_id) REFERENCES users(id)
-      );
-      CREATE TABLE attachments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, innovation_id INTEGER NOT NULL,
-        stored_name TEXT NOT NULL, original_name TEXT NOT NULL, mime_type TEXT,
-        size INTEGER DEFAULT 0, created_at DATETIME DEFAULT (datetime('now','localtime')),
-        FOREIGN KEY (innovation_id) REFERENCES innovations(id)
-      );
-      INSERT INTO users (id, username, password, display_name) VALUES (41, 'legacy-user', 'legacy-fake-hash', 'Legacy User');
-      INSERT INTO innovations (id, title, summary, content, category, author_id) VALUES (73, 'Legacy project', 'Kept summary', 'Kept body', '技术创新', 41);
-      INSERT INTO innovations (id, title, summary, content, category, author_id) VALUES (74, 'Legacy orphan', 'Kept orphan', 'Kept orphan body', '技术创新', 999);
-      INSERT INTO attachments (id, innovation_id, stored_name, original_name, mime_type, size) VALUES (19, 73, 'legacy-file.pdf', 'Original.pdf', 'application/pdf', 321);
-    `);
-    fs.writeFileSync(f.dbPath, Buffer.from(legacy.export()));
-  } finally {
-    legacy.close();
-  }
+  legacyDatabase(f, `
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+      password TEXT NOT NULL, display_name TEXT NOT NULL, email TEXT, avatar TEXT,
+      role TEXT DEFAULT 'user', department TEXT,
+      created_at DATETIME DEFAULT (datetime('now','localtime'))
+    );
+    CREATE TABLE innovations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, summary TEXT NOT NULL,
+      content TEXT NOT NULL, category TEXT NOT NULL, tags TEXT, author_id INTEGER NOT NULL,
+      status TEXT DEFAULT 'draft', cover_image TEXT, likes_count INTEGER DEFAULT 0,
+      views_count INTEGER DEFAULT 0, comments_count INTEGER DEFAULT 0, ai_suggestion TEXT,
+      reject_reason TEXT, reviewer_id INTEGER, reviewed_at DATETIME,
+      created_at DATETIME DEFAULT (datetime('now','localtime')),
+      updated_at DATETIME DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (author_id) REFERENCES users(id)
+    );
+    CREATE TABLE attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, innovation_id INTEGER NOT NULL,
+      stored_name TEXT NOT NULL, original_name TEXT NOT NULL, mime_type TEXT,
+      size INTEGER DEFAULT 0, created_at DATETIME DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (innovation_id) REFERENCES innovations(id)
+    );
+    INSERT INTO users (id, username, password, display_name) VALUES (41, 'legacy-user', 'legacy-fake-hash', 'Legacy User');
+    INSERT INTO innovations (id, title, summary, content, category, author_id) VALUES (73, 'Legacy project', 'Kept summary', 'Kept body', '技术创新', 41);
+    INSERT INTO innovations (id, title, summary, content, category, author_id) VALUES (74, 'Legacy orphan', 'Kept orphan', 'Kept orphan body', '技术创新', 999);
+    INSERT INTO attachments (id, innovation_id, stored_name, original_name, mime_type, size) VALUES (19, 73, 'legacy-file.pdf', 'Original.pdf', 'application/pdf', 321);
+  `);
   await f.database.initDatabase();
   assert.deepEqual(f.database.queryOne('SELECT id, username, password, is_active, token_version FROM users'),
     { id: 41, username: 'legacy-user', password: 'legacy-fake-hash', is_active: 1, token_version: 0 });
@@ -310,25 +262,17 @@ test('additive migration preserves independent old-schema users, projects and at
   f.database.closeDatabase();
   await f.database.initDatabase();
   assert.deepEqual(f.database.queryOne('SELECT is_active, token_version FROM users WHERE id = 41'), { is_active: 0, token_version: 8 });
-  assert.deepEqual(await diskRows(f, 'SELECT stored_name, user_id, size FROM uploaded_files'), [['new-file.pdf', 41, 456]]);
+  assert.deepEqual(diskRows(f, 'SELECT stored_name, user_id, size FROM uploaded_files'), [{ stored_name: 'new-file.pdf', user_id: 41, size: 456 }]);
   assert.equal(f.database.queryOne('SELECT count(*) AS count FROM innovations').count, 2);
 });
 
 test('partial migration adds only the missing security column', async t => {
   const f = await fixture(t, false);
-  fs.mkdirSync(f.dataDir, { recursive: true });
-  const SQL = await f.dependency('sql.js')();
-  const legacy = new SQL.Database();
-  try {
-    legacy.run(`
-      CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL,
-        display_name TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1);
-      INSERT INTO users VALUES (7, 'disabled-legacy', 'fake-hash', 'Disabled', 0);
-    `);
-    fs.writeFileSync(f.dbPath, Buffer.from(legacy.export()));
-  } finally {
-    legacy.close();
-  }
+  legacyDatabase(f, `
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL,
+      display_name TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1);
+    INSERT INTO users VALUES (7, 'disabled-legacy', 'fake-hash', 'Disabled', 0);
+  `);
   await f.database.initDatabase();
   assert.deepEqual(f.database.queryOne('SELECT is_active, token_version FROM users WHERE id = 7'), { is_active: 0, token_version: 0 });
 });
@@ -343,6 +287,15 @@ test('owned lifecycle closes cleanly and reopens the persisted database', async 
   assert.doesNotThrow(() => f.database.closeDatabase());
   await f.database.initDatabase();
   assert.deepEqual(f.database.queryAll('SELECT username FROM users'), [{ username: 'survives-close' }]);
+});
+
+test('closing checkpoints the log so only a complete main file remains', async t => {
+  const f = await fixture(t);
+  insertUser(f.database, 'durable-on-close');
+  assert.ok(fs.existsSync(path.join(f.dataDir, 'innovation.db-wal')));
+  f.database.closeDatabase();
+  assert.deepEqual(fs.readdirSync(f.dataDir), ['innovation.db']);
+  assert.deepEqual(mainFileRows(f, 'SELECT username FROM users'), [{ username: 'durable-on-close' }]);
 });
 
 test('project route internal failures answer generically and log details server-side', async t => {

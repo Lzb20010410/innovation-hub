@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
-import initSqlJs from 'sql.js';
+import Database from 'better-sqlite3';
 import { acquireDataLock } from './dataLock';
+import { checkpointWal } from '../models/database';
 
 type Entry = { path: string; size: number; sha256: string };
 type Manifest = { version: number; createdAt: string; files: Entry[] };
@@ -28,15 +29,15 @@ function entries(directory: string): Entry[] {
   });
 }
 
-async function checkDatabase(directory: string): Promise<void> {
-  const SQL = await initSqlJs();
-  const db = new SQL.Database(fs.readFileSync(path.join(directory, 'innovation.db')));
+function checkDatabase(directory: string): void {
+  // Read-write on purpose: a readonly connection leaves -wal/-shm sidecars behind in the directory.
+  const db = new Database(path.join(directory, 'innovation.db'), { fileMustExist: true });
   try {
-    const result = db.exec('PRAGMA integrity_check')[0]?.values;
-    if (result?.length !== 1 || result[0][0] !== 'ok' || db.exec('PRAGMA foreign_key_check').length) throw new Error('数据库完整性检查失败');
+    if (db.pragma('integrity_check', { simple: true }) !== 'ok' || (db.pragma('foreign_key_check') as unknown[]).length) throw new Error('数据库完整性检查失败');
     for (const table of ['attachments', 'uploaded_files']) {
-      if (!db.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='${table}'`).length) continue;
-      for (const [name] of db.exec(`SELECT stored_name FROM ${table}`)[0]?.values || []) {
+      if (!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue;
+      for (const row of db.prepare(`SELECT stored_name FROM ${table}`).all() as { stored_name: unknown }[]) {
+        const name = row.stored_name;
         if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)) throw new Error('数据库附件路径无效');
         const file = path.join(directory, 'uploads', name);
         if (!fs.existsSync(file)) throw new Error('存在缺失的附件，不能生成完整备份');
@@ -75,7 +76,7 @@ export async function verifyBackup(directory: string): Promise<Manifest> {
   }
   const actual = entries(directory);
   if (actual.length !== manifest.files.length || actual.some(entry => !manifest.files.some(saved => saved.path === entry.path && saved.size === entry.size && saved.sha256 === entry.sha256))) throw new Error('备份校验失败：文件缺失或已被修改');
-  await checkDatabase(directory);
+  checkDatabase(directory);
   return manifest;
 }
 
@@ -85,7 +86,10 @@ export async function backupData(source: string, destination: string): Promise<v
   const release = acquireDataLock(source);
   let created = false;
   try {
-    await checkDatabase(source);
+    // Recent commits live in the WAL; copying only innovation.db would silently drop them.
+    const writer = new Database(path.join(source, 'innovation.db'), { fileMustExist: true });
+    try { checkpointWal(writer); } finally { writer.close(); }
+    checkDatabase(source);
     const files = entries(source);
     fs.mkdirSync(destination, { mode: 0o700 }); created = true;
     copyFiles(source, destination, files);
@@ -109,7 +113,7 @@ export async function restoreData(source: string, destination: string): Promise<
     copyFiles(source, destination, manifest.files);
     const copied = entries(destination);
     if (copied.some(entry => !manifest.files.some(saved => saved.path === entry.path && saved.size === entry.size && saved.sha256 === entry.sha256))) throw new Error('恢复期间源文件变化，已取消恢复');
-    await checkDatabase(destination);
+    checkDatabase(destination);
   } catch (error) {
     fs.rmSync(destination, { recursive: true, force: true });
     throw error;

@@ -18,7 +18,7 @@
 - 投稿页**选文件即上传**至 `POST /api/uploads`（需登录，multer 处理），返回元数据
 - 提交 / 存草稿时，附件元数据数组随现有 JSON 体传入 `POST /innovations`，后端写入 `attachments` 行完成关联
 - 提交前移除附件时，`DELETE /api/uploads/:stored_name` 清理磁盘孤儿文件
-- **文件绝不存 sql.js 数据库**（内存库 + 整库导出会撑爆），只存文件系统
+- **文件绝不存数据库**（大附件会撑大 SQLite 单文件库，备份与 WAL 归档成本随之上升），只存文件系统
 
 ## 后端接口
 

@@ -144,6 +144,32 @@ test('backup refuses a live writer, then preserves database and uploads together
   await assert.rejects(() => restoreData(backup, restored), /存在|exist/i);
 });
 
+test('backup captures commits still resident in the write-ahead log after a forced exit', async t => {
+  const f = await fixture(t);
+  const { backupData, restoreData } = f.load('utils/backup.js');
+  f.database.run('INSERT INTO users (username,password,display_name) VALUES (?,?,?)', ['wal-only', 'synthetic hash', 'WAL Only']);
+  assert.ok(fs.statSync(path.join(f.dataDir, 'innovation.db-wal')).size > 0,
+    'the newest commit must still be in the WAL for this test to mean anything');
+
+  // Model a force-killed app: an unrecovered WAL beside the main file and a lock whose owner is gone.
+  const crashed = path.join(f.root, 'crashed');
+  fs.mkdirSync(crashed);
+  for (const name of ['innovation.db', 'innovation.db-wal']) fs.copyFileSync(path.join(f.dataDir, name), path.join(crashed, name));
+  fs.cpSync(path.join(f.dataDir, 'uploads'), path.join(crashed, 'uploads'), { recursive: true });
+  writeLock(crashed, { pid: exitedPid(), host: os.hostname(), nonce: 'crashed', createdAt: new Date().toISOString() });
+
+  const backup = path.join(f.root, 'wal-backup');
+  await backupData(crashed, backup);
+  const restored = path.join(f.root, 'wal-restored');
+  await restoreData(backup, restored);
+  const Database = f.dependency('better-sqlite3');
+  const copy = new Database(path.join(restored, 'innovation.db'));
+  try {
+    assert.deepEqual(copy.prepare('SELECT username FROM users ORDER BY id').all(),
+      [{ username: 'fixture' }, { username: 'wal-only' }]);
+  } finally { copy.close(); }
+});
+
 test('restore locks the destination throughout copying and releases it after verification', async t => {
   const f = await fixture(t);
   const { backupData, restoreData } = f.load('utils/backup.js');
