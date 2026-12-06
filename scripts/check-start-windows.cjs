@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { envContent, ensureEnvFile, readEnvValue, checkEnv } = require('./start-windows.cjs');
+const { envContent, ensureEnvFile, readEnvValue, checkEnv, isTransientEsbuildFailure, runBuild } = require('./start-windows.cjs');
 
 function tempServer() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'start-win-'));
@@ -66,4 +66,62 @@ test('密码含换行等控制字符时拒绝，避免破坏 .env 结构', () =>
   for (const bad of ['abc\nINJECT=1', 'abc\rdef123', 'abc\u0000def12']) {
     assert.throws(() => envContent(bad), /密码/);
   }
+});
+
+const ESBUILD_ERROR_1 = String.raw`error during build:
+[vite:esbuild-transpile] remove C:\Users\Admin\AppData\Local\Temp\esbuild-953319b6688cf4605f36d2e3b281cc2280b25db75eb3faef1ec51853074787eb: Access is denied.
+    at D:\lzb-projects\innovation-hub\client\node_modules\esbuild\lib\main.js:718:38`;
+const ESBUILD_ERROR_2 = String.raw`✗ Build failed in 4.04s
+error during build: [vite:esbuild-transpile] remove C:\Users\Admin\AppData\Local\Temp\esbuild-8f7cb99b068fff925922877d775969ad3fcfda257672eb017009ab5778ab1fa8: Access is denied.`;
+
+test('仅把 esbuild 临时文件删除被拒识别为可重试的瞬时失败', () => {
+  assert.equal(isTransientEsbuildFailure(ESBUILD_ERROR_1), true);
+  assert.equal(isTransientEsbuildFailure(ESBUILD_ERROR_2), true);
+  assert.equal(isTransientEsbuildFailure('error during build: Rollup failed to resolve import "x" from "src/App.tsx"'), false);
+  assert.equal(isTransientEsbuildFailure('error TS2345: Argument of type string is not assignable'), false);
+  assert.equal(isTransientEsbuildFailure('remove C:\\Users\\Admin\\file.txt: Access is denied.'), false, '非 esbuild 临时文件的拒绝不应重试');
+  assert.equal(isTransientEsbuildFailure(''), false);
+});
+
+function tempScript(body) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'start-win-build-'));
+  const counter = path.join(dir, 'attempts.txt');
+  const script = path.join(dir, 'fake-build.cjs');
+  fs.writeFileSync(script, `const fs = require('fs');
+const counter = ${JSON.stringify(counter)};
+const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) + 1 : 1;
+fs.writeFileSync(counter, String(n));
+${body}
+`);
+  const silent = { write() {} };
+  return {
+    dir, script, silent,
+    attempts: () => Number(fs.readFileSync(counter, 'utf8')),
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('esbuild 瞬时失败自动重试直至构建成功', () => {
+  const t = tempScript(`if (n < 3) { console.error(${JSON.stringify(ESBUILD_ERROR_1)}); process.exit(1); }
+console.log('built ok');`);
+  try {
+    runBuild(process.execPath, [t.script], t.dir, t.silent, t.silent);
+    assert.equal(t.attempts(), 3, '前两次瞬时失败后第三次成功');
+  } finally { t.cleanup(); }
+});
+
+test('普通构建失败不重试，立即抛错', () => {
+  const t = tempScript(`console.error('error TS2345: type mismatch'); process.exit(1);`);
+  try {
+    assert.throws(() => runBuild(process.execPath, [t.script], t.dir, t.silent, t.silent), /失败/);
+    assert.equal(t.attempts(), 1, '非瞬时错误只跑一次');
+  } finally { t.cleanup(); }
+});
+
+test('esbuild 瞬时失败持续出现时最多重试两次后抛错', () => {
+  const t = tempScript(`console.error(${JSON.stringify(ESBUILD_ERROR_2)}); process.exit(1);`);
+  try {
+    assert.throws(() => runBuild(process.execPath, [t.script], t.dir, t.silent, t.silent), /失败/);
+    assert.equal(t.attempts(), 3, '共尝试 3 次（1 次原始 + 2 次重试）');
+  } finally { t.cleanup(); }
 });

@@ -59,15 +59,41 @@ function checkEnv(serverDir) {
   }
 }
 
-function run(command, args, cwd) {
+function resolveCommand(command, args) {
   let executable = command, finalArgs = args, shell = false;
   if (command === 'npm') {
     const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     if (fs.existsSync(npmCli)) { executable = process.execPath; finalArgs = [npmCli, ...args]; }
     else shell = process.platform === 'win32';
   }
+  return { executable, finalArgs, shell };
+}
+
+function run(command, args, cwd) {
+  const { executable, finalArgs, shell } = resolveCommand(command, args);
   const result = spawnSync(executable, finalArgs, { cwd, stdio: 'inherit', shell });
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} 失败（退出码 ${result.status}）`);
+}
+
+// Windows 上杀毒软件可能瞬时锁住 esbuild 的随机名临时输出文件，导致删除被拒、构建失败。
+// 这类失败重跑即可恢复；其他构建错误照常抛出，不做无差别重试。
+function isTransientEsbuildFailure(output) {
+  return /esbuild-[0-9a-f]{16,}[^\n]*Access is denied/i.test(output || '');
+}
+
+function runBuild(command, args, cwd, out = process.stdout, err = process.stderr) {
+  const { executable, finalArgs, shell } = resolveCommand(command, args);
+  for (let attempt = 1; ; attempt++) {
+    const result = spawnSync(executable, finalArgs, { cwd, shell, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    if (result.stdout) out.write(result.stdout);
+    if (result.stderr) err.write(result.stderr);
+    if (result.status === 0) return;
+    if (attempt <= 2 && isTransientEsbuildFailure(`${result.stdout || ''}${result.stderr || ''}`)) {
+      out.write('==> esbuild 临时文件被占用（多为杀毒软件瞬时锁定），自动重试构建...\n');
+      continue;
+    }
+    throw new Error(`${command} ${args.join(' ')} 失败（退出码 ${result.status}）`);
+  }
 }
 
 function ask(question) {
@@ -115,8 +141,8 @@ async function main() {
 
   checkEnv(serverDir);
   console.log('==> 构建前后端（保证运行的是当前代码）...');
-  run('npm', ['run', 'build'], clientDir);
-  run('npm', ['run', 'build'], serverDir);
+  runBuild('npm', ['run', 'build'], clientDir);
+  runBuild('npm', ['run', 'build'], serverDir);
 
   const dataDir = readEnvValue(serverDir, 'DATA_DIR') || path.join(serverDir, 'data');
   if (!fs.existsSync(path.join(dataDir, 'innovation.db'))) {
@@ -141,7 +167,7 @@ async function main() {
   }
 }
 
-module.exports = { envContent, ensureEnvFile, readEnvValue, checkEnv };
+module.exports = { envContent, ensureEnvFile, readEnvValue, checkEnv, isTransientEsbuildFailure, runBuild };
 if (require.main === module) {
   main().catch(error => { console.error('启动失败：' + error.message); process.exitCode = 1; });
 }
