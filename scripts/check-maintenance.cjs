@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createFixture } = require('./test-server.cjs');
@@ -66,6 +67,64 @@ test('running database holds an exclusive lock that is released by close', async
   assert.throws(() => acquireDataLock(f.dataDir), /lock|锁|运行/i);
   release(); release();
   const again = acquireDataLock(f.dataDir); again();
+});
+
+function exitedPid() {
+  const result = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  return result.pid;
+}
+
+function writeLock(directory, owner) {
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, '.writer.lock'), typeof owner === 'string' ? owner : JSON.stringify(owner));
+}
+
+test('a lock left by an exited process is taken over automatically', async t => {
+  const f = createFixture(); t.after(() => f.cleanup());
+  const data = path.join(f.serverDir, 'data');
+  const { acquireDataLock } = f.load('utils/dataLock.js');
+  writeLock(data, { pid: exitedPid(), host: os.hostname(), nonce: 'stale', createdAt: new Date().toISOString() });
+  const release = acquireDataLock(data);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, '.writer.lock'), 'utf8')).pid, process.pid);
+  assert.throws(() => acquireDataLock(data), /lock|锁|运行/i);
+  release();
+  assert.equal(fs.existsSync(path.join(data, '.writer.lock')), false);
+});
+
+test('a lock emptied by a kill before the owner was recorded is taken over', async t => {
+  const f = createFixture(); t.after(() => f.cleanup());
+  const data = path.join(f.serverDir, 'data');
+  const { acquireDataLock } = f.load('utils/dataLock.js');
+  writeLock(data, '');
+  const release = acquireDataLock(data);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, '.writer.lock'), 'utf8')).pid, process.pid);
+  release();
+});
+
+test('a live owner, a foreign host, and unreadable content still refuse the lock', async t => {
+  const f = createFixture(); t.after(() => f.cleanup());
+  const data = path.join(f.serverDir, 'data');
+  const { acquireDataLock } = f.load('utils/dataLock.js');
+  const base = { host: os.hostname(), nonce: 'fixture', createdAt: new Date().toISOString() };
+  for (const owner of [
+    { ...base, pid: process.pid },
+    { ...base, pid: exitedPid(), host: 'another-machine' },
+    'not json at all',
+  ]) {
+    writeLock(data, owner);
+    assert.throws(() => acquireDataLock(data), /lock|锁|运行/i);
+    assert.equal(fs.existsSync(path.join(data, '.writer.lock')), true);
+  }
+});
+
+test('initDatabase recovers from a stale lock left by a forced exit', async t => {
+  const f = await fixture(t);
+  f.database.closeDatabase();
+  writeLock(f.dataDir, { pid: exitedPid(), host: os.hostname(), nonce: 'stale', createdAt: new Date().toISOString() });
+  await f.database.initDatabase();
+  assert.equal(f.database.queryOne('SELECT COUNT(*) AS count FROM innovations').count, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.dataDir, '.writer.lock'), 'utf8')).pid, process.pid);
 });
 
 test('backup refuses a live writer, then preserves database and uploads together', async t => {
