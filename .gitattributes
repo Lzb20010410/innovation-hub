@@ -1,0 +1,4 @@
+# 脚本换行符钉死，不随各人本机的 core.autocrlf 漂移：
+# cmd 解析 LF-only 的 .bat 会错行（含中文时尤其明显），bash 遇到 CRLF 的 .sh 会报 $'\r' 错。
+*.bat text eol=crlf
+*.sh text eol=lf

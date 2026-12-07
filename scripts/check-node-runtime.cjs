@@ -83,3 +83,11 @@ test('README 的快速开始门槛与依赖要求一致', () => {
   const required = requiredMajor();
   assert.ok(read('README.md').includes(`需 ${required}+`), `README 应写明需 ${required}+`);
 });
+
+test('脚本换行符被钉死，不随本机 autocrlf 漂移', () => {
+  // cmd 解析 LF-only 的 bat 会错行（含中文时尤其明显）；bash 遇到 CRLF 的 .sh 会报 $'\r' 错。
+  // 只靠 core.autocrlf 不够：设为 input/false 的机器 clone 出来就是错的换行符。
+  const attrs = read('.gitattributes');
+  assert.match(attrs, /^\*\.bat\s+text\s+eol=crlf\s*$/m, '.gitattributes 应把 .bat 钉为 CRLF');
+  assert.match(attrs, /^\*\.sh\s+text\s+eol=lf\s*$/m, '.gitattributes 应把 .sh 钉为 LF');
+});
