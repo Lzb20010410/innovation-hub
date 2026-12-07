@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "创新规划建议库 - 后端服务",
   "main": "dist/index.js",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc",

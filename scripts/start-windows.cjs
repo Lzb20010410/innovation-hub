@@ -59,6 +59,11 @@ function checkEnv(serverDir) {
   }
 }
 
+// 原生崩溃退出码是负数，cmd 的 if errorlevel 1 只判 >=1，故统一归一化成 0/1。
+function normalizeExitCode(code) {
+  return code === 0 ? 0 : 1;
+}
+
 function resolveCommand(command, args) {
   let executable = command, finalArgs = args, shell = false;
   if (command === 'npm') {
@@ -153,10 +158,20 @@ async function main() {
   const port = Number(readEnvValue(serverDir, 'PORT') || 3001);
   console.log(`==> 启动服务 http://127.0.0.1:${port} （关闭本窗口即停止服务）`);
   const child = spawn(process.execPath, [path.join(serverDir, 'dist', 'index.js')], { cwd: serverDir, stdio: 'inherit' });
-  const stop = () => { child.kill(); };
+  let stopping = false;
+  const stop = () => { stopping = true; child.kill(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  child.once('exit', code => process.exit(code ?? 0));
+  child.once('exit', (code, signal) => {
+    if (stopping) {
+      console.log('\n==> 服务已停止。');
+      process.exitCode = 0;
+      return;
+    }
+    console.error(`\n==> 服务进程退出（退出码 ${code}${signal ? `，信号 ${signal}` : ''}），窗口保留以便查看上面的报错。`);
+    console.error('    负数退出码（如 -1073741819）多为原生崩溃：先确认 Node.js 22+，再排查安全软件拦截。');
+    process.exitCode = normalizeExitCode(code);
+  });
   try {
     await waitHealthy(port, 30000);
     spawn('cmd', ['/c', 'start', '', `http://127.0.0.1:${port}`], { stdio: 'ignore', detached: true }).unref();
@@ -167,7 +182,7 @@ async function main() {
   }
 }
 
-module.exports = { envContent, ensureEnvFile, readEnvValue, checkEnv, isTransientEsbuildFailure, runBuild };
+module.exports = { envContent, ensureEnvFile, readEnvValue, checkEnv, normalizeExitCode, isTransientEsbuildFailure, runBuild };
 if (require.main === module) {
   main().catch(error => { console.error('启动失败：' + error.message); process.exitCode = 1; });
 }

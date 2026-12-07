@@ -49,7 +49,7 @@ A5 轻透玻璃用于导航与控制区域，正文保持实底；减少透明�
 
 拉到代码后，双击项目根目录的 `启动.bat` 即可运行，无需手动敲命令。脚本会：
 
-1. 检查 Node.js（需 20+，缺失时提示到 nodejs.org 安装）。
+1. 检查 Node.js（需 22+，缺失或过低时提示到 nodejs.org 安装并打印当前版本）。
 2. 首次运行按需 `npm install` 安装依赖。
 3. 若 `server/.env` 不存在，交互式让你设置初始管理员密码（8–72 位、非占位弱口令），生成一份仅本机监听、关闭公开注册、不含任何 AI 密钥的安全配置；**已有 `.env` 一个字节都不改**。
 4. 启动前校验 `MIN_PASSWORD_LENGTH` 等关键配置，非法时用中文报清楚如何修正。
@@ -62,6 +62,10 @@ A5 轻透玻璃用于导航与控制区域，正文保持实底；减少透明�
 关于 esbuild 临时文件报错：根因是 esbuild 处理超过 1MB 的整块代码时会写随机名临时文件，本机安全软件（实测为火绒，Windows Defender 实时防护已关闭）扫描占用该文件导致删除被拒。现已把压缩改为 terser、构建目标改为 `esnext`，esbuild 只处理小体积单文件，不再产生该临时文件，**同事拿去用无需任何安全软件设置**。若仍想排除干扰，可在火绒"信任区"添加项目文件夹（脚本不会改动系统安全设置）。
 
 关于首次安装依赖报 `node-gyp` / `Could not find any Visual Studio installation`：根因是 `better-sqlite3` 13.x 用 `package.json` 里的 `gypfile:false` 关闭 npm 的隐式编译，而 npm 生成 `package-lock.json` 时不保留该字段，于是从 lock 安装时 npm 仍把它当需现场编译的原生包，自动执行 `node-gyp rebuild`；node-gyp 在 Windows 上先探测 Visual Studio，早于 `binding.gyp` 里"已有预编译二进制就零目标"的短路，因此没装 VS C++ 工作负载的机器必然失败（不带 lock 直接装同一个包则 2 秒成功，可作对照）。现于 `server/.npmrc` 设 `ignore-scripts=true`：该包自带各平台 `prebuilds`，server 侧没有任何依赖需要安装脚本，`npm run build/dev/test` 等显式命令不受影响。client 未加此配置，esbuild 的 postinstall 照常执行。若将来引入需要安装脚本的 server 依赖，须重新评估这一行。
+
+关于 **Node.js 必须 22+**：`better-sqlite3` 13.x 的预编译二进制按 N-API 10 构建（`engines.node: ">=22"`），Node 20 的 N-API 只有 9。实测在 Node 20.16.0 上 `require('better-sqlite3')` 能成功，但一执行 `new Database(...)` 就原生访问冲突、进程退出码 `-1073741819`（`0xC0000005`），**没有任何 JS 报错**，因此"模块装上了"不等于"能用"。门槛已全线对齐 22：`启动.bat`、`server/package.json` 的 `engines`、`Dockerfile` 两个阶段、`.github/workflows/ci.yml`、`scripts/setup.sh`（NodeSource `node_22.x`）。用 nvm4w 的机器执行 `nvm install 24.14.0` 与 `nvm use 24.14.0`（需管理员权限）即可，预编译二进制跨 Node 大版本通用，**无需重装依赖**。
+
+关于**启动后窗口一闪而过**：cmd 的 `if errorlevel 1` 语义是"≥1"，而原生崩溃的退出码是负数，判定不成立就跳过 `pause`，窗口静默关闭、报错全丢。现改为把退出码存进变量后按字符串比较（`if not "%RC%"=="0" pause`），任何非零退出都保留窗口；启动器在服务进程退出时也会打印退出码与排查提示。`scripts/check-node-runtime.cjs` 以 `better-sqlite3` 的 `engines` 下限为基准断言各处门槛与暂停判定，防止再次脱节。
 
 ### 部署说明与隔离预览
 
@@ -113,6 +117,8 @@ docs/                 功能设计和部署说明
 顺带核实的既有数据问题：真实库 `attachments` 有 1 条记录（项目 25，`test.png`）指向 `server/data/uploads/` 中已不存在的文件，该目录为空且迁移前备份里同样为空。备份工具据此正确拒绝生成"完整备份"（退出码 1、不留备份目录）。这不是本轮迁移引入的，清理须先确定保留策略，不得直接删除真实附件记录。
 
 本轮验证（2026-12-07，首次安装触发 node-gyp 的修复）：新增 `server/.npmrc`（`ignore-scripts=true`），client 不加配置、esbuild postinstall 保持启用。在 `git archive HEAD` 导出的干净副本上删除全部 `node_modules`/`dist`/`server/data`，由 `scripts/start-windows.cjs` 自行走安装→构建→初始化→起服务，8 项检查通过：健康检查 `{"status":"ok","database":"connected"}`、安装日志无 `node-gyp rebuild`、server 的 `prebuilds/win32-x64.node` 与 client 的 esbuild 就位、新库 `total=0`（未灌演示数据）、首次 seed 的 admin 可登录、登录后可读待审列表、首页 200 HTML；停服后 3001 无监听。对照实验：同一副本不带 lock 直接装 `better-sqlite3@13.2.0` 约 2 秒成功，带 lock 且无 `.npmrc` 则复现 `Could not find any Visual Studio installation`。仓库 `npm test` 252 项通过、0 失败，前后端 `npm run build` 退出码 0，`git diff --check` 通过。真实数据目录与真实 `.env` 未触碰，未调用真实 AI。
+
+本轮验证（2026-12-08，Node 门槛对齐 22 + 启动器不再静默关窗）：新增 `scripts/check-node-runtime.cjs` 9 项检查（先红后绿，以 `better-sqlite3` 的 `engines` 下限为基准，覆盖 bat 门槛与暂停判定、退出码归一化、Dockerfile 两阶段、CI、setup.sh 安装源与已装版本判定、server `engines`、README 文案）。`npm test` **261 项通过、0 失败**；前后端 `npm run build` 退出码 0；`git diff --check` 通过；`server/package-lock.json` 只增 3 行 `engines`。暂停判定用**真实 `启动.bat`** 配一个以 `-1073741819` 退出的桩进程做正负对照：新写法保留窗口，把判定改回 `if errorlevel 1` 则不暂停（精确复现同事的静默关窗），退出码 0 不暂停、1 暂停。`scripts/setup.sh` 经 `bash -n` 语法检查与假 node 行为对照（v18/v20 走安装、v22/v24 接受、未装 node 不报错）。全新副本端到端 **20 项通过**：A 阶段 15 项走真实双击路径（安装→构建→初始化→起服务，健康检查 `{"status":"ok","database":"connected"}`、安装日志无 `node-gyp rebuild`、server `prebuilds/win32-x64.node` 与 client esbuild 就位、新库 `total=0`、首次 seed 的 admin 可登录、登录后可读待审、首页 200 HTML）；B 阶段 5 项用端口被占制造真实 `EADDRINUSE` 失败，启动器打印 `服务进程退出（退出码 1）` 与排查提示、进程以 1 退出，bat 路径触发暂停保留窗口。真实数据库与 `.env` 未触碰（mtime 仍为 12-06 / 12-05），验收后 3001 无监听。**Dockerfile 与 CI 仅做静态一致性检查**：本机无 docker、不跑 Actions，未完成运行时验证。另核实 `启动.bat` 必须是 CRLF：LF-only 会让 cmd 解析错行、报错乱码（本轮编辑一度引入，已恢复；`core.autocrlf=true` 下 checkout 即 CRLF）。bat 自身末尾 `endlocal` 不传播退出码，失败时以"暂停保留窗口"为准。
 
 本轮使用 Windows / Node.js 24。在项目根目录逐条执行：
 

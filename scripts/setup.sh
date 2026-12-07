@@ -2,7 +2,7 @@
 # 服务器一键初始化（Ubuntu / Debian）
 # 用法：在目标服务器上 sudo bash scripts/setup.sh
 # 做的事：
-#   1. 安装 Node.js 20 LTS（NodeSource）
+#   1. 安装 Node.js 22 LTS（NodeSource）
 #   2. 安装 PM2（全局，用于进程守护与开机自启）
 #   3. 可选：安装并启用 Nginx（用于反向代理 / HTTPS）
 #   4. 打印后续步骤提示
@@ -18,7 +18,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if ! command -v apt-get >/dev/null 2>&1; then
-  red "❌ 本脚本仅支持 apt 系发行版（Ubuntu / Debian）。请手动安装 Node.js 20 与 PM2。"
+  red "❌ 本脚本仅支持 apt 系发行版（Ubuntu / Debian）。请手动安装 Node.js 22 与 PM2。"
   exit 1
 fi
 
@@ -28,19 +28,21 @@ apt-get update -y
 green "==> 安装基础工具..."
 apt-get install -y curl ca-certificates gnupg
 
-# --- Node.js 20 LTS ---
-if command -v node >/dev/null 2>&1 && node -v | grep -qE '^v20\.'; then
-  green "==> Node.js 20 已安装：$(node -v)"
+# --- Node.js 22 LTS（better-sqlite3 预编译二进制按 N-API 10 构建，Node 20 只有 9）---
+node_major() { node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/'; }
+if command -v node >/dev/null 2>&1 && [ "$(node_major)" -ge 22 ]; then
+  green "==> Node.js 已满足要求（22+）：$(node -v)"
 else
   if command -v node >/dev/null 2>&1; then
-    yellow "⚠️  当前 Node.js 版本为 $(node -v)，本脚本将安装 Node 20 LTS（NodeSource）"
+    yellow "⚠️  当前 Node.js 版本为 $(node -v)，低于数据库原生模块要求的 22，本脚本将安装 Node 22 LTS（NodeSource）"
   fi
-  green "==> 通过 NodeSource 安装 Node.js 20 LTS..."
+  green "==> 通过 NodeSource 安装 Node.js 22 LTS..."
   if [ ! -f /etc/apt/keyrings/nodesource.gpg ]; then
     mkdir -p /etc/apt/keyrings
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
   fi
+  # 每次都重写源，避免旧机器上残留的 node_20.x 源让升级静默失效
+  echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
   apt-get update -y
   apt-get install -y nodejs
   green "    已安装：$(node -v)，npm $(npm -v)"
